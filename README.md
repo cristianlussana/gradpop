@@ -18,24 +18,33 @@ Datasets:
   the edges), no interpolation at download time. Latitude north -> south,
   longitude -30 … 65.
 - **Time**: UTC. Accumulated / mean / max / min fields are labelled by the END of
-  their interval, with `time_bnds` = (end − step, end] (as ERA5). Sources that
-  label by the start (20CRv3 at PSL: `coordinate_defines = "start"`) are
-  relabelled (`gradpop/timeaxis.py`). Instantaneous fields keep their times.
+  their interval, with `time_bnds` = (end − step, end] (as ERA5). How a source
+  labels its intervals is set **per dataset in the code** (`write_box(...,
+  label=...)`), never read from file attributes. Instantaneous fields keep
+  their times.
 - **Days** for MET Norway / seNorge: 06–06 UTC.
 - Names and units follow ERA5 in the post-processed products; deviations go in
   the file metadata and here.
+- **Never /tmp.** All output (archive, scratch, test runs, logs, pytest's
+  temporary files) goes to Lustre. Scratch root:
+  `/lustre/storeB/project/metkl/klinogrid/tmp` (`gradpop/paths.py`; override
+  with `GRADPOP_SCRATCH`). Scripts refuse an output folder under `/tmp`.
+  Reason: on the PPI login nodes `/tmp` is part of a small root disk shared by
+  all users; on 11 Dec 2026 it was full and a test run crashed writing there.
 
 ## Layout
 
 ```
 gradpop/
+  paths.py         Lustre scratch / archive roots, /tmp guard
   domain.py        box definition, lat/lon index selection, 0..360 handling
   timeaxis.py      time units, start -> end relabelling, month helpers
   ncio.py          read_box() from local/OPeNDAP files, write_box() archive format
   labelcheck.py    check time labelling of interval fields against ERA5
   c20crv3/
-    psl.py         PSL paths/URLs (NCSS, OPeNDAP, HTTPS), SI/MO stream, fetch()
+    psl.py         PSL paths/URLs (OPeNDAP, NCSS, HTTPS), SI/MO stream, labels, fetch()
     test_access.py step-0 access test (see below)
+conftest.py        pytest: import path; base temp folder on Lustre when available
 tests/             pytest, synthetic data only (no network)
 docs/              domain note
 ```
@@ -43,39 +52,64 @@ docs/              domain note
 ## Setup on PPI
 
 ```bash
-source ~/etc/profile_rhel8_python.sh      # python 3.10, numpy, netCDF4
+source ~/etc/profile_rhel8_python.sh      # python 3.10, numpy, netCDF4 (use python3)
 cd ~/projects/gradpop
-python -m pytest -q                       # all tests use synthetic data
+python3 -m pytest -q                      # synthetic data only, about 1-2 minutes
 ```
 
-No installation is needed; run scripts with `python -m ...` from the repo folder.
-If pytest is missing: `pip install --user pytest`.
+No installation is needed; run scripts with `python3 -m ...` from the repo folder.
+If pytest is missing: `python3 -m pip install --user pytest`.
+On PPI, pytest's temporary files go to
+`/lustre/storeB/project/metkl/klinogrid/tmp/pytest_gradpop` (set in
+`conftest.py`; pytest empties that folder at the start of each run).
+
+## 20CRv3 at NOAA PSL
+
+- Ensemble mean (and spreads) on a regular 1° grid (interpolated from the
+  native T254 Gaussian grid), 3-hourly, one file per variable and year,
+  `SI` stream for ≤ 1980, `MO` for ≥ 1981.
+- **Access method**: OPeNDAP (main), NCSS with two boxes (330–359.999 and
+  0–65) as fallback. Step 0 on 11 Dec 2026 (per variable-month): surface
+  ~3 s with both; 8 pressure levels 10–13 s with OPeNDAP, 24–27 s with NCSS
+  two boxes, 366–695 s with NCSS one box across 0°E (not used). All methods
+  give identical values.
+- **Time labels**: interval fields (accumulations, means, max/min) are labelled
+  by the END of the 3-h interval: the value at T covers (T−3h, T], as ERA5. The
+  files' `coordinate_defines = "start"` attribute is wrong for this purpose
+  (instantaneous `air.2m` carries it too) and is ignored. Measured against ERA5,
+  July 1950: `dswrf` vs `ssrd` r = 0.97 at lag −3 h vs 0.64 at lag 0; the Norway
+  daily cycle peaks at label 12 (09–12 UTC). So 20CRv3 values are **not**
+  shifted; only `time_bnds` are added.
 
 ## 20CRv3 step 0: access test
 
-Tries NetCDF Subset Service (one box and two boxes), OPeNDAP and a whole-file
-HTTPS download for a few files and months; checks grid (56 x 96, lat 85 -> 30,
-lon -30 … 65), time axis (3-hourly, 248 steps in July), levels and missing
-values; compares the methods; reads one spread file; and checks the time
-labelling of `apcp` and `dswrf` against ERA5 `tp` and `ssrd` from our archive.
+Tries the access methods for a few files and months; checks grid (56 x 96,
+lat 85 -> 30, lon -30 … 65), time axis (3-hourly), levels and missing values;
+compares the methods; writes one archive-format file per variable; tests the
+routes for one spread file; and checks the time labelling of `apcp` and
+`dswrf` against ERA5 `tp` and `ssrd` (expected: end-labelled).
 
 ```bash
 source ~/etc/profile_rhel8_python.sh
 cd ~/projects/gradpop
-python -m gradpop.c20crv3.test_access --months 1950-07 1990-07 \
-    --outdir /tmp/gradpop_test 2>&1 | tee /tmp/gradpop_test.log
+python3 -m gradpop.c20crv3.test_access
 ```
 
-Defaults: files `apcp dswrf t2m air_prs`, methods `ncss1 ncss2 opendap https`
-(HTTPS only once: first file of the first month), spread file `apcp`, ERA5 from
-`/lustre/storeB/project/metkl/senorge2/archive/era5/original_bigeu/nc/sfc`.
-Output in `--outdir`: `raw/` (NCSS downloads), `nc/` (archive-format test files),
-`summary.json`. The log ends with `exit code 0` if every check passed; otherwise
-the problems are listed. Run it from a login node, outside PSL maintenance windows.
+Defaults: months `1950-01 1990-07`, files `apcp dswrf t2m air_prs`, methods
+`opendap ncss2` (also available: `ncss1`, `https`), spread file `apcp` with
+methods `opendap ncss2 https`, ERA5 from
+`/lustre/storeB/project/metkl/senorge2/archive/era5/original_bigeu/nc/sfc`,
+output in `/lustre/storeB/project/metkl/klinogrid/tmp/gradpop_test`:
+`nc/` (archive-format test files), `summary.json`, and the log
+`test_access_<YYYYmmdd_HHMM>.log` (same text as on screen). Downloads in
+`raw/` are deleted after reading unless `--keep-raw` is given.
+The log ends with `exit code 0` if every check passed; otherwise the problems
+are listed (a write error is reported and the run continues).
 
 Reading the label check: the table gives correlations between 20CRv3 values
-labelled s and ERA5 periods ending at s + 3 h + lag. Best at lag 0: the value at
-s covers [s, s+3h) (start-labelled); best at lag −3: it covers (s−3h, s].
+labelled s and ERA5 periods ending at s + 3 h + lag. Best at lag −3: the value
+at s covers (s−3h, s] (end-labelled, expected); best at lag 0: it covers
+[s, s+3h) (start-labelled).
 
 ## Workflow
 

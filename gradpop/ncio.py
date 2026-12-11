@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 
 import numpy as np
 import netCDF4
@@ -137,25 +138,40 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
     )
 
 
-def write_box(path, res, var, kind, global_attrs=None, start_labelled=None,
+def write_box(path, res, var, kind, label=None, global_attrs=None,
               step_hours=3.0, complevel=4):
     """Write a read_box() result as a CF-ish netCDF4 file.
 
-    kind: 'inst' (instantaneous) or 'accum'/'mean'/'max'/'min'. For the latter,
-    start-labelled sources are relabelled to interval END and time_bnds added.
-    start_labelled: None = take from time attr coordinate_defines.
+    kind: 'inst' (instantaneous) or 'accum'/'mean'/'max'/'min'.
+    label: for interval kinds, how the SOURCE labels its intervals; must be
+      given explicitly ('end' or 'start'), never read from file attributes
+      (PSL's coordinate_defines is unreliable). Output is always end-labelled
+      with time_bnds = (T - step, T].
+    The file is written as <path>.part and renamed when complete; on error the
+    partial file is removed and the error re-raised.
     """
     times = res["times"]
     bounds = None
     if kind != "inst":
-        if start_labelled is None:
-            start_labelled = str(res["time_attrs"].get("coordinate_defines", "")).lower() == "start"
-        if start_labelled:
+        if label == "start":
             times, bounds = start_to_end(times, step_hours)
-        else:
-            step = np.timedelta64(int(step_hours * 3600), "s")
+        elif label == "end":
+            step = np.timedelta64(int(round(step_hours * 3600)), "s")
             bounds = np.stack([times - step, times], axis=-1)
+        else:
+            raise ValueError(f"label must be 'end' or 'start' for kind={kind!r}, got {label!r}")
 
+    tmp = str(path) + ".part"
+    try:
+        _write(tmp, res, var, times, bounds, global_attrs, complevel, label)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _write(path, res, var, times, bounds, global_attrs, complevel, label):
     with netCDF4.Dataset(path, "w", format="NETCDF4") as ds:
         ds.createDimension("time", None)
         if res["levels"] is not None:
@@ -208,5 +224,8 @@ def write_box(path, res, var, kind, global_attrs=None, start_labelled=None,
         now = dt.datetime.now(dt.timezone.utc)
         ga["history"] = (f"{now:%Y-%m-%dT%H:%M:%SZ} written by "
                          f"gradpop {__version__}")
+        if bounds is not None:
+            ga.setdefault("source_time_label", f"interval {label} (relabelled to end)"
+                          if label == "start" else "interval end (kept)")
         for k, val in ga.items():
             ds.setncattr(k, val)

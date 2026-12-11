@@ -4,6 +4,12 @@ PSL serves the ensemble mean (and spreads) on a regular 1° grid, 360 x 181,
 lat 90 -> -90, lon 0..359, one file per variable and year:
     <group><SI|MO>/<prefix>.<YYYY>.nc
 SI (SODAsi.3 SST) for years <= 1980, MO (HadISST2.2 SST) for years >= 1981.
+
+Time labels of interval fields (accum/mean/max/min): END of the 3-h interval,
+i.e. the value at T covers (T-3h, T], as ERA5. Measured in step 0 (11 Dec 2026)
+against ERA5: dswrf r = 0.97 at lag -3 h vs 0.64 at 0 h, July 1950. The files'
+`coordinate_defines = "start"` attribute is boilerplate (instantaneous air.2m
+carries it too) and is ignored.
 """
 from __future__ import annotations
 
@@ -37,6 +43,10 @@ FILES = {
 # Pressure levels kept for bigeu (hPa), as for ERA5
 PLEV = [1000, 950, 925, 900, 850, 700, 500, 300]
 
+# Label of interval fields at PSL (measured, see module docstring)
+INTERVAL_LABEL = "end"
+STEP_HOURS = 3
+
 
 def stream(year: int) -> str:
     return "SI" if year <= LAST_SI_YEAR else "MO"
@@ -56,6 +66,11 @@ def kind(key: str) -> str:
     return FILES[key][3]
 
 
+def label(key: str):
+    """'end' for interval fields, None for instantaneous ones."""
+    return None if kind(key) == "inst" else INTERVAL_LABEL
+
+
 def opendap_url(key, year, spread=False):
     return f"{THREDDS}/dodsC/{DATASET_PATH}/{relpath(key, year, spread)}"
 
@@ -65,6 +80,7 @@ def ncss_base(key, year, spread=False):
 
 
 def https_url(key, year, spread=False):
+    # whole files: spreads live under Projects/20CRv3/spreads/<group>/
     return f"{HTTPS_BASE}/{relpath(key, year, spread)}"
 
 

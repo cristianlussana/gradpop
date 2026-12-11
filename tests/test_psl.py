@@ -38,3 +38,12 @@ def test_ncss_url():
 
 def test_plev():
     assert psl.PLEV == [1000, 950, 925, 900, 850, 700, 500, 300]
+
+
+def test_labels():
+    assert psl.INTERVAL_LABEL == "end"
+    assert psl.label("apcp") == "end"
+    assert psl.label("dswrf") == "end"
+    assert psl.label("tmax2m") == "end"
+    assert psl.label("t2m") is None
+    assert psl.label("air_prs") is None

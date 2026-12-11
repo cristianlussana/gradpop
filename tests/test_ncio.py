@@ -1,5 +1,6 @@
 import numpy as np
 import netCDF4
+import pytest
 
 from gradpop.ncio import read_box, write_box
 from gradpop.timeaxis import month_bounds, to_datetime64
@@ -68,7 +69,7 @@ def test_missing_value_becomes_nan(tmp_path):
     assert np.isfinite(r["data"]).sum() == r["data"].size - 1
 
 
-def test_write_box_relabels_to_end(tmp_path):
+def test_write_box_start_label_is_shifted_to_end(tmp_path):
     lat = np.arange(90, -90.5, -1.0)
     lon = np.arange(0, 360, 1.0)
     times = psl_times(1950, 7)
@@ -77,7 +78,7 @@ def test_write_box_relabels_to_end(tmp_path):
     with netCDF4.Dataset(p) as ds:
         r = read_box(ds, "apcp")
     out = tmp_path / "out.nc"
-    write_box(out, r, "apcp", "accum")
+    write_box(out, r, "apcp", "accum", label="start")
     with netCDF4.Dataset(out) as ds:
         t = to_datetime64(ds["time"][:], ds["time"].units)
         b = to_datetime64(ds["time_bnds"][:], ds["time_bnds"].units)
@@ -103,3 +104,55 @@ def test_write_box_instantaneous_keeps_times(tmp_path):
         t = to_datetime64(ds["time"][:], ds["time"].units)
         assert str(t[0]) == "1950-07-01T00:00:00"
         assert "time_bnds" not in ds.variables
+
+
+def test_write_box_end_label_keeps_times(tmp_path):
+    lat = np.arange(90, -90.5, -1.0)
+    lon = np.arange(0, 360, 1.0)
+    times = psl_times(1950, 7)
+    p = tmp_path / "apcp.nc"
+    write_psl(p, "apcp", times, _encoded(times, None, lat, lon))   # says "start"
+    with netCDF4.Dataset(p) as ds:
+        r = read_box(ds, "apcp")
+    out = tmp_path / "out.nc"
+    write_box(out, r, "apcp", "accum", label="end")                # attribute ignored
+    with netCDF4.Dataset(out) as ds:
+        t = to_datetime64(ds["time"][:], ds["time"].units)
+        b = to_datetime64(ds["time_bnds"][:], ds["time_bnds"].units)
+        assert str(t[0]) == "1950-07-01T00:00:00"
+        assert str(t[-1]) == "1950-07-31T21:00:00"
+        assert str(b[0, 0]) == "1950-06-30T21:00:00" and str(b[0, 1]) == "1950-07-01T00:00:00"
+        assert "end" in ds.getncattr("source_time_label")
+
+
+def test_write_box_needs_explicit_label(tmp_path):
+    lat = np.arange(90, -90.5, -1.0)
+    lon = np.arange(0, 360, 1.0)
+    times = psl_times(1950, 7)[:8]
+    p = tmp_path / "apcp.nc"
+    write_psl(p, "apcp", times, _encoded(times, None, lat, lon))
+    with netCDF4.Dataset(p) as ds:
+        r = read_box(ds, "apcp")
+    with pytest.raises(ValueError):
+        write_box(tmp_path / "out.nc", r, "apcp", "accum")
+    assert not (tmp_path / "out.nc").exists()
+
+
+def test_write_box_failure_leaves_no_file(tmp_path, monkeypatch):
+    import gradpop.ncio as ncio
+    lat = np.arange(90, -90.5, -1.0)
+    lon = np.arange(0, 360, 1.0)
+    times = psl_times(1950, 7)[:8]
+    p = tmp_path / "t.nc"
+    write_psl(p, "air", times, _encoded(times, None, lat, lon))
+    with netCDF4.Dataset(p) as ds:
+        r = read_box(ds, "air")
+
+    def boom(path, *a, **k):
+        open(path, "w").write("partial")
+        raise RuntimeError("NetCDF: HDF error")
+
+    monkeypatch.setattr(ncio, "_write", boom)
+    with pytest.raises(RuntimeError):
+        ncio.write_box(tmp_path / "out.nc", r, "air", "inst")
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["t.nc"]

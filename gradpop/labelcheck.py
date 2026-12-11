@@ -2,8 +2,8 @@
 
 The reference is hourly and END-labelled (ERA5: value at h covers h-1..h).
 It is summed to 3-h periods ending at 00, 03, ..., 21 UTC and averaged onto
-the coarser test grid. The test field (e.g. 20CRv3 apcp, labelled by START
-according to its metadata) is then correlated with the reference at several
+the coarser test grid. The test field (e.g. 20CRv3 apcp; its metadata says
+START, measured: END) is then correlated with the reference at several
 shifts: for a test value labelled s we take the reference period ending at
 s + step + lag. The best lag tells the convention:
     lag 0      -> value at s covers [s, s+step)   (start-labelled)
