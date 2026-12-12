@@ -46,6 +46,13 @@ def test_production_stream():
     assert catalog.production_stream(2015) == "2011-2015"
 
 
+def test_flux_file_names():
+    # PSL names (dry run 12 Dec 2026): sfcFlxSI/lhtfl.1950.nc, shtfl.1950.nc (no ".sfc")
+    assert catalog.candidate_relpaths(catalog.BY_KEY["lhtfl"], 1950) == ["sfcFlxSI/lhtfl.1950.nc"]
+    assert catalog.candidate_relpaths(catalog.BY_KEY["shtfl"], 1990) == ["sfcFlxMO/shtfl.1990.nc"]
+    assert catalog.candidate_relpaths(catalog.BY_KEY["dswrf"], 1950) == ["sfcFlxSI/dswrf.sfc.1950.nc"]
+
+
 def test_candidate_relpaths():
     v = catalog.BY_KEY["prmsl"]
     assert catalog.candidate_relpaths(v, 1950) == ["miscSI/prmsl.1950.nc", "sfcSI/prmsl.1950.nc"]
@@ -59,4 +66,7 @@ def test_kind_hint():
     assert catalog.kind_hint("3-hourly Maximum temperature at 2 m") == "max"
     assert catalog.kind_hint("3-hourly average downward shortwave") == "mean"
     assert catalog.kind_hint("Pressure reduced to MSL") is None
+    # snow on the ground is a state although PSL says "accumulated" (dry run 12 Dec 2026)
+    assert catalog.kind_hint("3-hourly accumulated Snow Depth at Surface") is None
+    assert catalog.kind_hint("3-hourly Water Equiv. of Accum. Snow Depth at surface") is None
     assert catalog.kind_hint("") is None

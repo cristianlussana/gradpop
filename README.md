@@ -95,7 +95,7 @@ with the PSL file in brackets:
   humidity), `uwnd10m`, `vwnd10m`, `apcp` (total precipitation, 3-h
   accumulation), `weasd` (snow water equivalent, = ERA5 `sd` × 1000),
   `snod` (snow depth in m; snow density = weasd/snod, ERA5 `rsn`),
-  `dswrf`, `dlwrf`, `lhtfl`, `shtfl` (3-h means), `prmsl`, `pres` (pres.sfc),
+  `dswrf`, `dlwrf` (dswrf.sfc, dlwrf.sfc), `lhtfl`, `shtfl` (lhtfl, shtfl; 3-h means), `prmsl`, `pres` (pres.sfc),
   `tcdc` (tcdc.eatm), `pr_wtr` (pr_wtr.eatm), `skt`, `snowc`, `hpbl`, `icec`
 - pressure levels (6) on 1000, 975, 950, 925, 900, 850, 700, 500, 300 hPa:
   `air`, `hgt`, `shum`, `uwnd`, `vwnd`, `omega`

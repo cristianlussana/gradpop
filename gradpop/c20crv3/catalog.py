@@ -50,8 +50,8 @@ SFC = [
     Var("snod",    "sfc", "snod",        ("accums",),      "snod",   "inst", "snow depth (m); density = weasd/snod"),
     Var("dswrf",   "sfc", "dswrf.sfc",   ("sfcFlx",),      "dswrf",  "mean", "downward shortwave at surface (W/m2)"),
     Var("dlwrf",   "sfc", "dlwrf.sfc",   ("sfcFlx",),      "dlwrf",  "mean", "downward longwave at surface (W/m2)"),
-    Var("lhtfl",   "sfc", "lhtfl.sfc",   ("sfcFlx",),      "lhtfl",  "mean", "latent heat flux (W/m2)"),
-    Var("shtfl",   "sfc", "shtfl.sfc",   ("sfcFlx",),      "shtfl",  "mean", "sensible heat flux (W/m2)"),
+    Var("lhtfl",   "sfc", "lhtfl",       ("sfcFlx",),      "lhtfl",  "mean", "latent heat flux (W/m2)"),
+    Var("shtfl",   "sfc", "shtfl",       ("sfcFlx",),      "shtfl",  "mean", "sensible heat flux (W/m2)"),
     Var("prmsl",   "sfc", "prmsl",       ("misc", "sfc"),  "prmsl",  "inst", "pressure reduced to MSL (Pa)"),
     Var("pres",    "sfc", "pres.sfc",    ("sfc",),         "pres",   "inst", "surface pressure (Pa)"),
     Var("tcdc",    "sfc", "tcdc.eatm",   ("misc", "sfc"),  "tcdc",   "inst", "total cloud cover (%)"),
@@ -116,8 +116,15 @@ def production_stream(year: int) -> str:
 
 
 def kind_hint(long_name: str):
-    """Kind suggested by a PSL long_name, or None if it says nothing clear."""
+    """Kind suggested by a PSL long_name, or None if it says nothing clear.
+
+    Snow on the ground is a state, although PSL calls it "accumulated"
+    ("3-hourly accumulated Snow Depth", "Water Equiv. of Accum. Snow Depth"),
+    so snow-depth names give no hint.
+    """
     s = (long_name or "").lower()
+    if "snow depth" in s:
+        return None
     if "accumulat" in s:
         return "accum"
     if "maximum" in s:
