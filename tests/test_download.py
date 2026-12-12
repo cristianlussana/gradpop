@@ -247,7 +247,7 @@ def test_check_lists_and_resubmits(net, capsys):
                        "--kinds", "sfc", "--deep"])
     out = capsys.readouterr().out
     assert code == 0
-    assert "sfc  :      1 /     60 variable-years done" in out
+    assert "sfc  :      1 /     63 variable-years done" in out
     assert "1950 (task  11):" in out and "air2m" not in out.split("1950 (task  11):")[1].splitlines()[0]
     assert "1949 (task 180)" not in out          # 1949 is task 10
     assert "qsub -t 10-12 sge/run_20crv3.sh" in out

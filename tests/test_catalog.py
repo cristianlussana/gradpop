@@ -2,15 +2,15 @@ from gradpop.c20crv3 import catalog
 
 
 def test_variable_list():
-    assert len(catalog.SFC) == 20
+    assert len(catalog.SFC) == 21
     assert len(catalog.PLEVV) == 6
     assert len(catalog.CONST) == 2
     keys = [v.key for v in catalog.ALL]
     assert len(keys) == len(set(keys))
     prefixes = {v.prefix for v in catalog.ALL}
-    for dropped in ("runoff", "ssrunoff", "acpcp", "prate", "cprat", "cpofp", "rhum.2m", "rhum", "snod"):
+    for dropped in ("runoff", "ssrunoff", "acpcp", "prate", "cprat", "cpofp", "rhum.2m", "rhum"):
         assert dropped not in prefixes
-    assert {"apcp", "weasd", "shum.2m"} <= prefixes
+    assert {"apcp", "weasd", "snod", "shum.2m"} <= prefixes
     assert [v.key for v in catalog.PLEVV] == ["air", "hgt", "shum", "uwnd", "vwnd", "omega"]
 
 
@@ -24,7 +24,7 @@ def test_kinds():
     assert k["apcp"] == "accum"
     assert k["tmax2m"] == "max" and k["tmin2m"] == "min"
     assert k["dswrf"] == k["dlwrf"] == k["lhtfl"] == k["shtfl"] == "mean"
-    assert k["weasd"] == "inst" and k["air2m"] == "inst"
+    assert k["weasd"] == k["snod"] == "inst" and k["air2m"] == "inst"
 
 
 def test_task_years():

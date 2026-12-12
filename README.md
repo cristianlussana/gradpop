@@ -91,9 +91,10 @@ On PPI, pytest's temporary files go to
 Variables (`gradpop/c20crv3/catalog.py`, decided 12 Dec 2026), archive keys
 with the PSL file in brackets:
 
-- surface (20): `air2m` (air.2m), `tmax2m`, `tmin2m`, `shum2m` (specific
+- surface (21): `air2m` (air.2m), `tmax2m`, `tmin2m`, `shum2m` (specific
   humidity), `uwnd10m`, `vwnd10m`, `apcp` (total precipitation, 3-h
   accumulation), `weasd` (snow water equivalent, = ERA5 `sd` × 1000),
+  `snod` (snow depth in m; snow density = weasd/snod, ERA5 `rsn`),
   `dswrf`, `dlwrf`, `lhtfl`, `shtfl` (3-h means), `prmsl`, `pres` (pres.sfc),
   `tcdc` (tcdc.eatm), `pr_wtr` (pr_wtr.eatm), `skt`, `snowc`, `hpbl`, `icec`
 - pressure levels (6) on 1000, 975, 950, 925, 900, 850, 700, 500, 300 hPa:
@@ -102,7 +103,7 @@ with the PSL file in brackets:
 
 Not downloaded on purpose: convective precipitation and precipitation rates
 (`acpcp`, `prate`, `cprat`), `cpofp`, the categorical precipitation types,
-`snod`, `runoff`, `ssrunoff`, `rhum` (derivable from `shum`, temperature,
+`runoff`, `ssrunoff`, `rhum` (derivable from `shum`, temperature,
 pressure). The spread is a separate, later run.
 
 Archive (`/lustre/storeB/project/metkl/klinogrid/archive/20crv3/original_bigeu`):

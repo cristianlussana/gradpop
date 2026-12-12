@@ -1,6 +1,6 @@
 """Production variable list for the 20CRv3 bigeu archive (ensemble mean).
 
-Decided 12 Dec 2026. 20 surface fields, 6 pressure-level fields on 9 levels,
+Decided 12 Dec 2026 (snod added the same day). 21 surface fields, 6 pressure-level fields on 9 levels,
 2 constant fields. Spread: separate later run.
 
 Each entry gives the PSL file prefix, candidate PSL folders (without SI/MO;
@@ -47,6 +47,7 @@ SFC = [
     Var("vwnd10m", "sfc", "vwnd.10m",    ("10m",),         "vwnd",   "inst", "10 m northward wind (m/s)"),
     Var("apcp",    "sfc", "apcp",        ("accums",),      "apcp",   "accum", "total precipitation over 3 h (kg/m2)"),
     Var("weasd",   "sfc", "weasd",       ("accums",),      "weasd",  "inst", "snow water equivalent (kg/m2)"),
+    Var("snod",    "sfc", "snod",        ("accums",),      "snod",   "inst", "snow depth (m); density = weasd/snod"),
     Var("dswrf",   "sfc", "dswrf.sfc",   ("sfcFlx",),      "dswrf",  "mean", "downward shortwave at surface (W/m2)"),
     Var("dlwrf",   "sfc", "dlwrf.sfc",   ("sfcFlx",),      "dlwrf",  "mean", "downward longwave at surface (W/m2)"),
     Var("lhtfl",   "sfc", "lhtfl.sfc",   ("sfcFlx",),      "lhtfl",  "mean", "latent heat flux (W/m2)"),
