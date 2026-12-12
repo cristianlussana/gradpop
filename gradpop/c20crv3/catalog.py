@@ -9,6 +9,11 @@ name, and the kind: inst (instantaneous) or accum/mean/max/min over the
 3-h interval. Interval fields are END-labelled at PSL (psl.INTERVAL_LABEL).
 File names and kinds are confirmed with the dry run
 (python3 -m gradpop.c20crv3.download --dry-run --year 1950).
+
+land_only: PSL gives no value over open sea for these fields (1940 run,
+12 Dec 2026: snowc has a fixed mask of 3053 of the 5376 box points; snod is
+defined over land and sea ice, so its missing count varies with the season).
+Their NaNs are expected; they are filled only in later products.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ class Var:
     ncvar: str           # variable name inside the PSL file
     kind: str            # inst | accum | mean | max | min
     note: str = ""
+    land_only: bool = False   # no value over open sea (NaN), as delivered by PSL
 
     @property
     def levels(self):
@@ -47,7 +53,8 @@ SFC = [
     Var("vwnd10m", "sfc", "vwnd.10m",    ("10m",),         "vwnd",   "inst", "10 m northward wind (m/s)"),
     Var("apcp",    "sfc", "apcp",        ("accums",),      "apcp",   "accum", "total precipitation over 3 h (kg/m2)"),
     Var("weasd",   "sfc", "weasd",       ("accums",),      "weasd",  "inst", "snow water equivalent (kg/m2)"),
-    Var("snod",    "sfc", "snod",        ("accums",),      "snod",   "inst", "snow depth (m); density = weasd/snod"),
+    Var("snod",    "sfc", "snod",        ("accums",),      "snod",   "inst", "snow depth (m); density = weasd/snod",
+        land_only=True),
     Var("dswrf",   "sfc", "dswrf.sfc",   ("sfcFlx",),      "dswrf",  "mean", "downward shortwave at surface (W/m2)"),
     Var("dlwrf",   "sfc", "dlwrf.sfc",   ("sfcFlx",),      "dlwrf",  "mean", "downward longwave at surface (W/m2)"),
     Var("lhtfl",   "sfc", "lhtfl",       ("sfcFlx",),      "lhtfl",  "mean", "latent heat flux (W/m2)"),
@@ -57,7 +64,8 @@ SFC = [
     Var("tcdc",    "sfc", "tcdc.eatm",   ("misc", "sfc"),  "tcdc",   "inst", "total cloud cover (%)"),
     Var("pr_wtr",  "sfc", "pr_wtr.eatm", ("misc", "sfc"),  "pr_wtr", "inst", "precipitable water (kg/m2)"),
     Var("skt",     "sfc", "skt",         ("sfc",),         "skt",    "inst", "skin temperature (K)"),
-    Var("snowc",   "sfc", "snowc",       ("sfc",),         "snowc",  "inst", "snow cover (%)"),
+    Var("snowc",   "sfc", "snowc",       ("sfc",),         "snowc",  "inst", "snow cover (%)",
+        land_only=True),
     Var("hpbl",    "sfc", "hpbl",        ("sfc",),         "hpbl",   "inst", "boundary-layer height (m)"),
     Var("icec",    "sfc", "icec",        ("sfc",),         "icec",   "inst", "sea-ice concentration (0-1)"),
 ]

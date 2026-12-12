@@ -31,8 +31,9 @@ def year_times(year, drop_last=False):
     return t[:-1] if drop_last else t
 
 
-def write_year(path, var, times, levels=None, long_name="", with_time=True):
-    """value = time index + lat/1000 (+ level/1e6): lets tests check positions."""
+def write_year(path, var, times, levels=None, long_name="", with_time=True, sea_missing=False):
+    """value = time index + lat/1000 (+ level/1e6): lets tests check positions.
+    sea_missing: points with lon < 30 (a 'sea' strip) get PSL's missing value."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with netCDF4.Dataset(path, "w") as ds:
         if with_time:
@@ -61,7 +62,10 @@ def write_year(path, var, times, levels=None, long_name="", with_time=True):
             data = base[:, None] + (np.asarray(levels, np.float32) / 1e6)[None, :, None, None]
         else:
             data = base
-        v[:] = data if with_time else data[0]
+        data = np.array(data if with_time else data[0], dtype=np.float32)
+        if sea_missing:
+            data[..., LON < 30] = np.float32(-9.96921e36)
+        v[:] = data
 
 
 @pytest.fixture(scope="session")
@@ -78,6 +82,8 @@ def psl_tree(tmp_path_factory):
                long_name="3-hourly average total cloud cover")             # kind mismatch
     write_year(root / "prsSI/air.1950.nc", "air", t, levels=[1000, 975, 950, 925, 900, 850, 800, 700, 500, 300])
     write_year(root / "sfcSI/skt.1950.nc", "skt", year_times(YEAR, drop_last=True))  # 1 step short
+    write_year(root / "sfcSI/snowc.1950.nc", "snowc", t, sea_missing=True)   # land-only field
+    write_year(root / "sfcSI/hpbl.1950.nc", "hpbl", t, sea_missing=True)     # unexpected gaps
     write_year(root / "timeInvariantSI/hgt.sfc.nc", "hgt", t[:1])          # constant with 1 time step
     write_year(root / "timeInvariantSI/land.nc", "land", t, with_time=False)  # constant, no time
     return root
@@ -265,3 +271,25 @@ def test_check_deep_finds_missing_month(net, capsys):
 def test_ranges():
     assert check.ranges([1, 2, 3, 7, 9, 10]) == [(1, 3), (7, 7), (9, 10)]
     assert check.ranges([]) == []
+
+
+def test_land_only_missing_is_expected(net, capsys):
+    code, out = run(net, ["--year", "1950", "--vars", "snowc"], capsys)
+    assert code == 0, out
+    assert "WARNING" not in out
+    # box lon -30..65 at 5 deg: points with source lon 0, 5, ..., 25 (6 of 20) are 'sea'
+    assert "missing values over open sea (expected, land/sea-ice only): 16128..17856 per month" in out
+    with netCDF4.Dataset(f"{net['archive']}/nc/sfc/snowc/1950/20crv3_sfc_snowc_195001.nc") as ds:
+        assert "land / sea-ice only" in ds.missing_values
+        ds.set_auto_mask(False)
+        assert np.isnan(ds["snowc"][0]).sum() == 12 * 6
+    marker = json.load(open(f"{net['archive']}/done/sfc/1950/snowc.done"))
+    assert marker["months"]["195001"]["missing"] == 248 * 12 * 6
+
+
+def test_other_missing_still_warns(net, capsys):
+    code, out = run(net, ["--year", "1950", "--vars", "hpbl"], capsys)
+    assert code == 0
+    assert "WARNING: sfc/hpbl 1950-01: 17856 missing values" in out
+    with netCDF4.Dataset(f"{net['archive']}/nc/sfc/hpbl/1950/20crv3_sfc_hpbl_195001.nc") as ds:
+        assert "missing_values" not in ds.ncattrs()

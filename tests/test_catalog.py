@@ -70,3 +70,7 @@ def test_kind_hint():
     assert catalog.kind_hint("3-hourly accumulated Snow Depth at Surface") is None
     assert catalog.kind_hint("3-hourly Water Equiv. of Accum. Snow Depth at surface") is None
     assert catalog.kind_hint("") is None
+
+
+def test_land_only():
+    assert {v.key for v in catalog.ALL if v.land_only} == {"snod", "snowc"}

@@ -117,6 +117,12 @@ done/const/<key>.done
 log/<YYYY>/run_20crv3_<YYYY>_<job>.<task>.log          ends with "exit code N"
 ```
 
+Missing values: `snod` and `snowc` have no value over open sea (land / sea-ice
+only fields, as PSL delivers them; `land_only` in `catalog.py`). Their NaNs are
+expected: they are logged as one information line per variable and noted in
+the file attribute `missing_values`; they are filled only in later products
+(e.g. 0 over open water). Missing values in any other field give a WARNING.
+
 Every monthly file has the attributes `source`, `psl_file`, `stream` (SI/MO),
 `production_stream` (e.g. `1951-1955`; joins between streams on 1 January of
 years ending in 1 and 6) and `citation`. Interval fields have `time_bnds`.
@@ -143,8 +149,9 @@ downloads one yearly file at a time to
 `/lustre/storeB/project/metkl/klinogrid/tmp/20crv3_dl/<job>.<task>/` (up to
 ~10 GB), cuts the box month by month, and deletes it. A failing variable is
 reported and the task goes on; rerunning only redoes what has no done marker.
-Expected: about 50 GB of PSL files per year, ~40 min per task at ~22 MB/s,
-~2 days for 1836–2015 with 3 tasks.
+Measured on PPI (task 1 = 1940, 12 Dec 2026): 52 GB of PSL files, 1 h 50 min
+(surface files ~3 MB/s, pressure-level files 8.5-12 MB/s). So ~2 h per year
+and ~4-5 days for 1836-2015 with 3 tasks; `h_rt=12:00:00` leaves margin.
 
 ## 20CRv3 step 0: access test
 

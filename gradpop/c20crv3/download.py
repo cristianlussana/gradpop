@@ -49,6 +49,7 @@ CITATION = ("NOAA-CIRES-DOE Twentieth Century Reanalysis Version 3 (Slivinski et
             "NOAA PSL, Boulder, Colorado, USA, https://psl.noaa.gov")
 FREE_MARGIN = 1.2          # need size * margin + 1 GB free on scratch
 EPS = 1e-4
+LAND_ONLY_NOTE = "NaN over open sea: land / sea-ice only field, as delivered by PSL (not a download error)"
 
 
 class Log:
@@ -217,7 +218,7 @@ def check_month(res, v, year, month, src_lat, src_lon, log, tag):
     if v.levels is not None and not np.allclose(res["levels"], v.levels):
         raise ValueError(f"{tag}: levels {res['levels']} != {v.levels}")
     nnan = int(np.isnan(d).sum())
-    if nnan:
+    if nnan and not v.land_only:
         log.warn(f"{tag}: {nnan} missing values")
     return nnan
 
@@ -240,6 +241,8 @@ def global_attrs(v, rel, year):
         grid="PSL regular 1 degree grid (interpolated by PSL from the T254 Gaussian grid), "
              "box cut without interpolation",
     )
+    if v.land_only:
+        ga["missing_values"] = LAND_ONLY_NOTE
     if year is not None:
         ga["stream"] = psl.stream(year)
         ga["production_stream"] = catalog.production_stream(year)
@@ -319,6 +322,10 @@ def process_var(v, year, args, log, workdir):
             months=months_info, gradpop=__version__,
             written=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
         nmiss = sum(x["missing"] for x in months_info.values())
+        if v.land_only and nmiss:
+            per = [x["missing"] for x in months_info.values()]
+            log(f"    missing values over open sea (expected, land/sea-ice only): "
+                f"{min(per)}..{max(per)} per month")
         log(f"    wrote {len(months_info)} file(s), missing values {nmiss}, "
             f"{time.time() - t_start:.0f} s in total -> {dpath}")
         return "done"
