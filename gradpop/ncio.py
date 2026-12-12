@@ -33,6 +33,8 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
     """Read `var` inside `box` from an open netCDF4.Dataset (local or OPeNDAP).
 
     t0/t1: datetime64, select times with t0 <= t < t1 (None = all).
+    Variables without a time dimension (constant fields) are read whole;
+    then times is None and data has no time axis.
     levels: list of level values to keep (None = all levels, if any).
     Reads one plain hyperslab per contiguous longitude piece (and per level)
     so remote reads stay simple. Returns a dict with data (float32, NaN for
@@ -48,26 +50,32 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
     offset = attrs.get("add_offset")
     miss = [attrs[k] for k in ("_FillValue", "missing_value") if k in attrs]
     dims = v.dimensions
-    tname = find_coord(ds, "time", "valid_time")
     latname = find_coord(ds, "lat", "latitude")
     lonname = find_coord(ds, "lon", "longitude")
+    tname = next((d for d in dims if d in ("time", "valid_time")), None)
     lev_dim = [d for d in dims if d not in (tname, latname, lonname)]
     if len(lev_dim) > 1:
         raise ValueError(f"unexpected dims {dims}")
 
-    tvar = ds.variables[tname]
-    times = to_datetime64(tvar[:], tvar.units)
-    tsel = np.ones(times.size, bool)
-    if t0 is not None:
-        tsel &= times >= t0
-    if t1 is not None:
-        tsel &= times < t1
-    tidx = np.where(tsel)[0]
-    if tidx.size == 0:
-        raise ValueError("no times selected")
-    if not np.all(np.diff(tidx) == 1):
-        raise ValueError("selected times not contiguous")
-    ts = slice(int(tidx[0]), int(tidx[-1]) + 1)
+    times = None
+    time_attrs = {}
+    ts = None
+    if tname is not None:
+        tvar = ds.variables[tname]
+        time_attrs = {k: tvar.getncattr(k) for k in tvar.ncattrs()}
+        times = to_datetime64(tvar[:], tvar.units)
+        tsel = np.ones(times.size, bool)
+        if t0 is not None:
+            tsel &= times >= t0
+        if t1 is not None:
+            tsel &= times < t1
+        tidx = np.where(tsel)[0]
+        if tidx.size == 0:
+            raise ValueError("no times selected")
+        if not np.all(np.diff(tidx) == 1):
+            raise ValueError("selected times not contiguous")
+        ts = slice(int(tidx[0]), int(tidx[-1]) + 1)
+        times = times[ts]
 
     lat_src = np.asarray(ds.variables[latname][:], dtype=np.float64)
     lon_src = np.asarray(ds.variables[lonname][:], dtype=np.float64)
@@ -98,10 +106,9 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
     for li in lev_idx:
         parts = []
         for a, b in pieces:
-            if li is None:
-                blk = v[ts, lat_sl, a:b]
-            else:
-                blk = v[ts, li, lat_sl, a:b]
+            idx = ([ts] if ts is not None else []) + ([li] if li is not None else []) \
+                + [lat_sl, slice(a, b)]
+            blk = v[tuple(idx)]
             n_reads += 1
             blk = np.asarray(blk)
             bad = np.zeros(blk.shape, bool)
@@ -114,10 +121,10 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
                 blk = blk + np.float32(offset)
             blk[bad] = np.nan
             parts.append(blk)
-        arr = np.concatenate(parts, axis=-1)[:, lat_order, :]
+        arr = np.concatenate(parts, axis=-1)[..., lat_order, :]
         out_lev.append(arr)
     if lev_dim:
-        data = np.stack(out_lev, axis=1)
+        data = np.stack(out_lev, axis=1 if ts is not None else 0)
     else:
         data = out_lev[0]
 
@@ -131,9 +138,8 @@ def read_box(ds, var, t0=None, t1=None, levels=None, box: Box = BIGEU):
             n_out = int(((data < vr[0]) | (data > vr[1])).sum())
 
     return dict(
-        data=data, times=times[ts], lat=lat_src[ilat], lon=lon_new,
-        levels=lev_vals, attrs=attrs,
-        time_attrs={k: tvar.getncattr(k) for k in tvar.ncattrs()},
+        data=data, times=times, lat=lat_src[ilat], lon=lon_new,
+        levels=lev_vals, attrs=attrs, time_attrs=time_attrs,
         n_reads=n_reads, n_out_of_range=n_out,
     )
 
@@ -152,6 +158,8 @@ def write_box(path, res, var, kind, label=None, global_attrs=None,
     """
     times = res["times"]
     bounds = None
+    if times is None and kind != "inst":
+        raise ValueError("a field without time axis must have kind 'inst'")
     if kind != "inst":
         if label == "start":
             times, bounds = start_to_end(times, step_hours)
@@ -172,26 +180,29 @@ def write_box(path, res, var, kind, label=None, global_attrs=None,
 
 
 def _write(path, res, var, times, bounds, global_attrs, complevel, label):
+    has_time = times is not None
     with netCDF4.Dataset(path, "w", format="NETCDF4") as ds:
-        ds.createDimension("time", None)
+        if has_time:
+            ds.createDimension("time", None)
         if res["levels"] is not None:
             ds.createDimension("level", len(res["levels"]))
         ds.createDimension("latitude", res["lat"].size)
         ds.createDimension("longitude", res["lon"].size)
 
-        t = ds.createVariable("time", "f8", ("time",))
-        t.units = OUT_TIME_UNITS
-        t.calendar = "proleptic_gregorian"
-        t.standard_name = "time"
-        t.axis = "T"
-        t[:] = from_datetime64(times, OUT_TIME_UNITS)
-        if bounds is not None:
-            ds.createDimension("nv", 2)
-            t.bounds = "time_bnds"
-            t.comment = "value at time T covers (T - step, T]: labelled by interval end"
-            tb = ds.createVariable("time_bnds", "f8", ("time", "nv"))
-            tb.units = OUT_TIME_UNITS
-            tb[:] = from_datetime64(bounds, OUT_TIME_UNITS)
+        if has_time:
+            t = ds.createVariable("time", "f8", ("time",))
+            t.units = OUT_TIME_UNITS
+            t.calendar = "proleptic_gregorian"
+            t.standard_name = "time"
+            t.axis = "T"
+            t[:] = from_datetime64(times, OUT_TIME_UNITS)
+            if bounds is not None:
+                ds.createDimension("nv", 2)
+                t.bounds = "time_bnds"
+                t.comment = "value at time T covers (T - step, T]: labelled by interval end"
+                tb = ds.createVariable("time_bnds", "f8", ("time", "nv"))
+                tb.units = OUT_TIME_UNITS
+                tb[:] = from_datetime64(bounds, OUT_TIME_UNITS)
 
         if res["levels"] is not None:
             lv = ds.createVariable("level", "f4", ("level",))
@@ -209,8 +220,10 @@ def _write(path, res, var, times, bounds, global_attrs, complevel, label):
         lo.standard_name = "longitude"
         lo[:] = res["lon"]
 
-        dims = ("time",) + (("level",) if res["levels"] is not None else ()) + ("latitude", "longitude")
-        chunks = (1,) + ((1,) if res["levels"] is not None else ()) + (res["lat"].size, res["lon"].size)
+        tdim = ("time",) if has_time else ()
+        tchunk = (1,) if has_time else ()
+        dims = tdim + (("level",) if res["levels"] is not None else ()) + ("latitude", "longitude")
+        chunks = tchunk + ((1,) if res["levels"] is not None else ()) + (res["lat"].size, res["lon"].size)
         dv = ds.createVariable(var, "f4", dims, zlib=True, complevel=complevel,
                                chunksizes=chunks, fill_value=FILL)
         dv.set_var_chunk_cache(size=1024 * 1024, nelems=1, preemption=0.75)

@@ -40,8 +40,8 @@ FILES = {
     "hgt_prs": ("prs", "hgt", "hgt", "inst"),
 }
 
-# Pressure levels kept for bigeu (hPa), as for ERA5
-PLEV = [1000, 950, 925, 900, 850, 700, 500, 300]
+# Pressure levels kept for bigeu (hPa): the 8 ERA5 levels plus 975 (decided 12 Dec 2026)
+PLEV = [1000, 975, 950, 925, 900, 850, 700, 500, 300]
 
 # Label of interval fields at PSL (measured, see module docstring)
 INTERVAL_LABEL = "end"

@@ -37,7 +37,7 @@ def test_ncss_url():
 
 
 def test_plev():
-    assert psl.PLEV == [1000, 950, 925, 900, 850, 700, 500, 300]
+    assert psl.PLEV == [1000, 975, 950, 925, 900, 850, 700, 500, 300]
 
 
 def test_labels():

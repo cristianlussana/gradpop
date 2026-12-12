@@ -9,7 +9,7 @@ Datasets:
 | dataset | status | sub-package |
 |---|---|---|
 | ERA5 (CDS) | downloaded with `~/scripts/cds_era5/` (to be moved in later) | – |
-| NOAA-CIRES-DOE 20CRv3 (NOAA PSL) | step 0: access test | `gradpop.c20crv3` |
+| NOAA-CIRES-DOE 20CRv3 (NOAA PSL) | production downloader (ensemble mean) | `gradpop.c20crv3` |
 
 ## Conventions (all datasets)
 
@@ -43,7 +43,11 @@ gradpop/
   labelcheck.py    check time labelling of interval fields against ERA5
   c20crv3/
     psl.py         PSL paths/URLs (OPeNDAP, NCSS, HTTPS), SI/MO stream, labels, fetch()
+    catalog.py     production variable list, task -> year order, stream blocks
+    download.py    production downloader: one year, whole files over HTTPS, box cut
+    check.py       done / missing variable-years, resubmit lines
     test_access.py step-0 access test (see below)
+sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 conftest.py        pytest: import path; base temp folder on Lustre when available
 tests/             pytest, synthetic data only (no network)
 docs/              domain note
@@ -68,11 +72,12 @@ On PPI, pytest's temporary files go to
 - Ensemble mean (and spreads) on a regular 1° grid (interpolated from the
   native T254 Gaussian grid), 3-hourly, one file per variable and year,
   `SI` stream for ≤ 1980, `MO` for ≥ 1981.
-- **Access method**: OPeNDAP (main), NCSS with two boxes (330–359.999 and
-  0–65) as fallback. Step 0 on 11 Dec 2026 (per variable-month): surface
-  ~3 s with both; 8 pressure levels 10–13 s with OPeNDAP, 24–27 s with NCSS
-  two boxes, 366–695 s with NCSS one box across 0°E (not used). All methods
-  give identical values.
+- **Access method for production: whole yearly files over HTTPS**, box cut
+  locally. Step 0 (11 Dec 2026) showed that subsetting (OPeNDAP or NCSS) pays
+  about 160 s for the first access to every month, because PSL reads its
+  4–10 GB yearly files (~2–3 MB/s), while a whole year of `air` on pressure
+  levels (4.5 GB) downloaded in 205 s (~22 MB/s). All methods give identical
+  values. OPeNDAP and NCSS (two boxes) remain in `test_access`.
 - **Time labels**: interval fields (accumulations, means, max/min) are labelled
   by the END of the 3-h interval: the value at T covers (T−3h, T], as ERA5. The
   files' `coordinate_defines = "start"` attribute is wrong for this purpose
@@ -80,6 +85,65 @@ On PPI, pytest's temporary files go to
   July 1950: `dswrf` vs `ssrd` r = 0.97 at lag −3 h vs 0.64 at lag 0; the Norway
   daily cycle peaks at label 12 (09–12 UTC). So 20CRv3 values are **not**
   shifted; only `time_bnds` are added.
+
+## 20CRv3 production download (ensemble mean)
+
+Variables (`gradpop/c20crv3/catalog.py`, decided 12 Dec 2026), archive keys
+with the PSL file in brackets:
+
+- surface (20): `air2m` (air.2m), `tmax2m`, `tmin2m`, `shum2m` (specific
+  humidity), `uwnd10m`, `vwnd10m`, `apcp` (total precipitation, 3-h
+  accumulation), `weasd` (snow water equivalent, = ERA5 `sd` × 1000),
+  `dswrf`, `dlwrf`, `lhtfl`, `shtfl` (3-h means), `prmsl`, `pres` (pres.sfc),
+  `tcdc` (tcdc.eatm), `pr_wtr` (pr_wtr.eatm), `skt`, `snowc`, `hpbl`, `icec`
+- pressure levels (6) on 1000, 975, 950, 925, 900, 850, 700, 500, 300 hPa:
+  `air`, `hgt`, `shum`, `uwnd`, `vwnd`, `omega`
+- constants: `hgt_sfc` (surface height), `land` (land-sea mask)
+
+Not downloaded on purpose: convective precipitation and precipitation rates
+(`acpcp`, `prate`, `cprat`), `cpofp`, the categorical precipitation types,
+`snod`, `runoff`, `ssrunoff`, `rhum` (derivable from `shum`, temperature,
+pressure). The spread is a separate, later run.
+
+Archive (`/lustre/storeB/project/metkl/klinogrid/archive/20crv3/original_bigeu`):
+
+```
+nc/sfc/<key>/<YYYY>/20crv3_sfc_<key>_<YYYYMM>.nc     3-hourly, 56 x 96, native names/units
+nc/plev/<key>/<YYYY>/20crv3_plev_<key>_<YYYYMM>.nc   3-hourly, 9 levels
+nc/const/20crv3_const_<key>.nc
+done/<sfc|plev>/<YYYY>/<key>.done                     JSON: PSL file, bytes, timings, per-month checks
+done/const/<key>.done
+log/<YYYY>/run_20crv3_<YYYY>_<job>.<task>.log          ends with "exit code N"
+```
+
+Every monthly file has the attributes `source`, `psl_file`, `stream` (SI/MO),
+`production_stream` (e.g. `1951-1955`; joins between streams on 1 January of
+years ending in 1 and 6) and `citation`. Interval fields have `time_bnds`.
+
+Steps on PPI:
+
+```bash
+source ~/etc/profile_rhel8_python.sh
+cd ~/projects/gradpop
+# 1. dry run: file names, sizes, variable names, kinds, levels (no download)
+python3 -m gradpop.c20crv3.download --year 1950 --kinds const sfc plev --dry-run
+python3 -m gradpop.c20crv3.download --year 1990 --kinds sfc plev --dry-run
+# 2. one task (1940 + constants), check its log
+qsub -t 1 sge/run_20crv3.sh
+# 3. all tasks (done variable-years are skipped), at most 3 at a time
+qsub sge/run_20crv3.sh
+# 4. progress and resubmit lines
+python3 -m gradpop.c20crv3.check
+```
+
+Task order: 1 = 1940 … 76 = 2015 (ERA5 overlap first), 77 = 1939 … 180 = 1836
+(`python3 -m gradpop.c20crv3.download --print-year --task N`). Each task
+downloads one yearly file at a time to
+`/lustre/storeB/project/metkl/klinogrid/tmp/20crv3_dl/<job>.<task>/` (up to
+~10 GB), cuts the box month by month, and deletes it. A failing variable is
+reported and the task goes on; rerunning only redoes what has no done marker.
+Expected: about 50 GB of PSL files per year, ~40 min per task at ~22 MB/s,
+~2 days for 1836–2015 with 3 tasks.
 
 ## 20CRv3 step 0: access test
 
