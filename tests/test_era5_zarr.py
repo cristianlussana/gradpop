@@ -70,6 +70,24 @@ def test_wg_text():
 anemoi = pytest.importorskip("anemoi.datasets", reason="anemoi-datasets not installed")
 
 
+def _pinned(pkg):
+    req = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "env", "requirements-anemoi.txt")
+    for line in open(req):
+        if line.startswith(pkg + "=="):
+            return line.split("==")[1].strip()
+
+
+# The real build needs the pinned anemoi environment (env/requirements-anemoi.txt);
+# other anemoi-datasets versions (e.g. one in ~/.local of the module Python) name the
+# pressure-level z and the constant z differently and fail at init.
+_zarr = pytest.importorskip("zarr")
+pytestmark_build = pytest.mark.skipif(
+    anemoi.__version__ != _pinned("anemoi-datasets") or _zarr.__version__ != _pinned("zarr"),
+    reason=f"needs the pinned anemoi venv (anemoi-datasets {_pinned('anemoi-datasets')}, "
+           f"zarr {_pinned('zarr')}); found {anemoi.__version__}, {_zarr.__version__}")
+
+
 def _write_archive(root):
     """6h/sfc, nc/plev and const for 1950-01..03 on a 3 x 4 grid, with spatial noise."""
     import pandas as pd
@@ -108,6 +126,7 @@ def _ad(*args, cwd):
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
 
 
+@pytestmark_build
 def test_real_build(tmp_path, capsys):
     from gradpop.era5 import products as P
     from gradpop.post import daily as D
