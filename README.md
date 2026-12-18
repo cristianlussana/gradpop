@@ -49,10 +49,13 @@ gradpop/
     check.py       done / missing months, resubmit lines, leftover files
     products.py    ERA5 daily products: variables, units, rules, reader of the 6-hourly files
     daily.py       ERA5 daily files for one month (CLI)
+    zarr.py        ERA5 Zarr stores: configuration and CLI
   post/            post-processing shared by all datasets (NORA3 conventions)
     rules.py       day definitions 0606/1818/0000, daily rules, BitRound
     derive.py      specific / relative humidity, wind speed and direction
     daily.py       generic engine: 6-hourly values -> monthly daily files
+    zarr.py        anemoi Zarr stores of the daily files (port of NORA3 make_zarr.py)
+    anemoi_cli.py  anemoi-datasets with small NetCDF caches (Zarr job steps)
   c20crv3/
     psl.py         PSL paths/URLs (OPeNDAP, NCSS, HTTPS), SI/MO stream, labels, fetch()
     catalog.py     production variable list, task -> year order, stream blocks
@@ -62,6 +65,8 @@ gradpop/
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
 sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
+sge/run_era5_zarr.sh, sge/submit_era5_zarr.sh  ERA5 Zarr stores (init -> load -> final)
+env/               anemoi environment (Python 3.13, pinned as NORA3_postproc): setup + profile
 requirements-era5.txt  extra packages for ERA5 (cdsapi, cfgrib, eccodes, xarray)
 conftest.py        pytest: import path; base temp folder on Lustre when available
 tests/             pytest, synthetic data only (no network)
@@ -215,6 +220,42 @@ python3 -m gradpop.era5.daily --task 961 --print-task      # task 1 = 1940-01, 9
 python3 -m gradpop.era5.daily --month 2020-01              # one month, interactively
 qsub -t 961 sge/run_era5_daily.sh                          # test month in the queue
 qsub sge/run_era5_daily.sh                                 # 1940-01 .. 2026-11 (1043 tasks, -tc 20)
+```
+
+### ERA5 Zarr stores for anemoi / the WeatherGenerator
+
+Built from the daily files exactly as the NORA3 stores (NORA3_postproc
+`scripts/make_zarr.py`, commit 400b92a; project note `nora3_zarr_handoff.md`):
+one store per day definition and decade, Zarr v3 with 10 dates per shard,
+chunk = one date x all variables x all points, Blosc zstd 3 + bitshuffle.
+
+```
+zarr/daily/<def>/era5-0p25-bigeu-daily-<def>-<Y0>-<Y1>-v1.zarr   final stores
+zarr/build/<def>/...       temporary Zarr v2 store (anemoi-datasets init/load)
+zarr/recipes/<name>.yaml   recipes        zarr/logs/<def>/   step logs
+zarr/aux/era5_invariant_for_anemoi.nc     z, lsm with a time axis (1940-01-01)
+```
+
+- Decades as NORA3 (1941-1950, ..., 2021-2030); the first store starts on the first
+  complete day 1940-01-02 (label 1940-1950); the last ends on the last complete day
+  (2026-11-30; 0000: 2026-11-29). 9 stores x 3 definitions.
+- Variables: the 22 surface fields, the 7 pressure-level fields on 8 levels
+  (`<var>_<hPa>`: `t_850`, `r_300`, ...), `z` and `lsm` (constant), and 6 forcings
+  (cos/sin of julian_day, latitude, longitude): 86. Grid: 221 x 381 = 84 201 points.
+- Statistics: all ERA5 days 1940-01-02 .. 2025-12-31, written into every store by
+  `stats` (exact combination); each store keeps its own as `decade_*`.
+
+Environment (once, as senorge2): `env/setup_anemoi_venv.sh` (uv, Python 3.13,
+`env/requirements-anemoi.txt`) and `cp env/profile_anemoi.sh ~/etc/`.
+
+```bash
+source ~/etc/profile_anemoi.sh && cd ~/projects/gradpop
+python3 -m gradpop.era5.zarr list                     # stores and their state
+sge/submit_era5_zarr.sh 0606 2021                     # one store: init -> 10 load tasks -> final
+python3 -m gradpop.era5.zarr check 0606 2021          # (also done by the final step)
+python3 -m gradpop.era5.zarr stats --dry-run          # after all stores of a definition
+python3 -m gradpop.era5.zarr stats
+python3 -m gradpop.era5.zarr wg 0606                  # WeatherGenerator stream (anemoi concat)
 ```
 
 ## 20CRv3 at NOAA PSL
