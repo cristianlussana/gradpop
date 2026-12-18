@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import calendar
 import datetime as dt
+import os
 
 import numpy as np
 
@@ -87,3 +88,71 @@ def write_month(path, kind, year, month, variables, levels=(500, 850), truncate_
                                level=lev)
                     t += dt.timedelta(hours=step_h)
     eccodes.codes_release(tmpl)
+
+
+# --------------------------------------------------------------------------- #
+# 6-hourly archive files (as written by aggregate_era5_6h.py / the downloader)
+# --------------------------------------------------------------------------- #
+LAT = np.array([60.0, 59.75, 59.5])
+LON = np.array([5.0, 5.25, 5.5, 5.75])
+PLEV = [1000, 950, 925, 900, 850, 700, 500, 300]      # order as cfgrib writes it
+SFC6H = ["t2m", "mx2t", "mn2t", "fg10", "tp", "sf", "cp", "ssrd", "strd", "e", "ro",
+         "msl", "sp", "d2m", "tcc", "tcwv", "sd", "rsn", "u10", "v10"]
+PL6H = ["z", "t", "q", "u", "v", "cc"]
+
+
+def sixh_value(var, t, lev=None):
+    """Known value of `var` at stamp t (6h sfc: period ending at t; pl: at t)."""
+    h = hours(t)
+    base = {"t2m": 280.0, "mx2t": 285.0, "mn2t": 275.0, "fg10": 10.0, "tp": 0.001, "sf": 0.0005,
+            "cp": 0.0002, "ssrd": 1.0e6, "strd": 2.0e6, "e": -0.0003, "ro": 0.0001,
+            "msl": 101000.0, "sp": 100000.0, "d2m": 270.0, "tcc": 0.5, "tcwv": 10.0,
+            "sd": 0.05, "rsn": 200.0, "u10": 3.0, "v10": -4.0,
+            "z": 50000.0, "t": 250.0, "q": 0.002, "u": 10.0, "v": 5.0, "cc": 0.3}[var]
+    small = {"tp": 1e-6, "sf": 1e-7, "cp": 1e-7, "e": 1e-7, "ro": 1e-7, "sd": 1e-6,
+             "tcc": 1e-5, "q": 1e-7}.get(var, 1e-3)
+    return base + small * (h % 997) + (0.0 if lev is None else lev / 100.0)
+
+
+def _write_nc(path, var, times, values, levels=None):
+    import xarray as xr
+    import pandas as pd
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    coords = {"valid_time": pd.to_datetime(times), "latitude": LAT, "longitude": LON}
+    dims = ("valid_time", "latitude", "longitude")
+    if levels is not None:
+        coords["isobaricInhPa"] = np.array(levels, dtype=float)
+        dims = ("valid_time", "isobaricInhPa", "latitude", "longitude")
+    xr.Dataset({var: (dims, values.astype(np.float32))}, coords=coords).to_netcdf(
+        path, encoding={"valid_time": {"units": "hours since 1900-01-01", "dtype": "float64"}})
+
+
+def write_6h_month(root, year, month, variables=SFC6H):
+    """6h/sfc files: stamps day1 06 .. next month day1 00 (end-labelled)."""
+    start = dt.datetime(year, month, 1, 6)
+    n = calendar.monthrange(year, month)[1] * 4
+    times = [start + dt.timedelta(hours=6 * i) for i in range(n)]
+    for var in variables:
+        vals = np.stack([np.full((3, 4), sixh_value(var, t)) for t in times])
+        _write_nc(os.path.join(root, "6h", "sfc", var, f"{year}",
+                               f"era5_6h_{var}_{year}{month:02d}.nc"), var, times, vals)
+
+
+def write_plev_month(root, year, month, variables=PL6H):
+    """nc/plev files: 00/06/12/18 UTC of the month."""
+    start = dt.datetime(year, month, 1)
+    n = calendar.monthrange(year, month)[1] * 4
+    times = [start + dt.timedelta(hours=6 * i) for i in range(n)]
+    for var in variables:
+        vals = np.stack([np.stack([np.full((3, 4), sixh_value(var, t, lev)) for lev in PLEV])
+                         for t in times])
+        _write_nc(os.path.join(root, "nc", "plev", var, f"{year}",
+                               f"era5_plev_{var}_{year}{month:02d}.nc"), var, times, vals, PLEV)
+
+
+def write_const(root):
+    import xarray as xr
+    p = os.path.join(root, "nc", "const", "era5_const_lsm.nc")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    xr.Dataset({"lsm": (("latitude", "longitude"), np.ones((3, 4), np.float32))},
+               coords={"latitude": LAT, "longitude": LON}).to_netcdf(p)

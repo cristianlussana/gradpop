@@ -47,6 +47,12 @@ gradpop/
     cds.py         CDS request, GRIB -> NetCDF (one file per variable), checks
     download.py    monthly downloader: pipelined, resumable, done markers
     check.py       done / missing months, resubmit lines, leftover files
+    products.py    ERA5 daily products: variables, units, rules, reader of the 6-hourly files
+    daily.py       ERA5 daily files for one month (CLI)
+  post/            post-processing shared by all datasets (NORA3 conventions)
+    rules.py       day definitions 0606/1818/0000, daily rules, BitRound
+    derive.py      specific / relative humidity, wind speed and direction
+    daily.py       generic engine: 6-hourly values -> monthly daily files
   c20crv3/
     psl.py         PSL paths/URLs (OPeNDAP, NCSS, HTTPS), SI/MO stream, labels, fetch()
     catalog.py     production variable list, task -> year order, stream blocks
@@ -55,6 +61,7 @@ gradpop/
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
+sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
 requirements-era5.txt  extra packages for ERA5 (cdsapi, cfgrib, eccodes, xarray)
 conftest.py        pytest: import path; base temp folder on Lustre when available
 tests/             pytest, synthetic data only (no network)
@@ -147,6 +154,68 @@ Notes from the archive run: jobs were killed from outside twice (9 and 13 Dec
 2026, cluster events); resubmitting the same tasks resumed cleanly (a leftover
 GRIB is converted without a new download; leftover `*.part` files are
 incomplete and can be deleted when no task is running).
+
+### ERA5 daily products (0606, 1818, 0000)
+
+Daily files made **from the existing 6-hourly files** (`6h/sfc/`, `nc/plev/`; read
+only) with the day definitions, rules and file conventions of the NORA3 daily
+datasets (NORA3_postproc, `nora3_6h/daily.py`; project note
+`nora3_daily_aggregation.md`). The engine is shared (`gradpop/post/`); the ERA5
+choices are in `gradpop/era5/products.py`.
+
+```
+daily/<def>/<sfc|pl>/YYYY/era5_daily_<def>_<kind>_YYYYMM.nc     def = 0606, 1818, 0000
+daily/logs/YYYY/daily_missing_YYYYMM.txt                         incomplete days (if any)
+```
+
+| definition | window for day D | label |
+|---|---|---|
+| 0606 | (D−1 06 UTC, D 06 UTC] | end date D (MET Norway / Frost / seNorge) |
+| 1818 | (D−1 18 UTC, D 18 UTC] | end date D |
+| 0000 | (D 00 UTC, D+1 00 UTC] | calendar day D |
+
+Five 6-hourly stamps s0 … s4 per window. `sum` = s1+…+s4; `mean4` = (s1+…+s4)/4;
+`max4` / `min4` over s1…s4; `trap` = (s0/2 + s1 + s2 + s3 + s4/2)/4; `uvdir` =
+direction of the trapezoidal mean u10, v10. A day is written only if all five
+stamps are present (reference t2m / t finite there); `time` = D 00 UTC,
+`time_bnds` = the window (hours since 1900-01-01, as the rest of the ERA5 archive).
+
+Surface (`sfc`), names and units as NORA3 for the same variables:
+
+| rule | variables | units |
+|---|---|---|
+| mean4 | t2m | K |
+| max4 / min4 | mx2t, fg10 / mn2t | K, m s-1 |
+| sum | tp, sf, cp, e, ro (ERA5 m × 1000) | kg m-2 |
+| sum | ssrd, strd | J m-2 |
+| trap | msl, sp (Pa), tcc (1), tcwv (kg m-2), sd (m × 1000 → kg m-2), rsn (kg m-3), u10, v10 (m s-1) | |
+| trap | q2m (from d2m, sp at each stamp; IFS Tetens over water) | kg kg-1 |
+| trap | si10 (from u10, v10 at each stamp) | m s-1 |
+| uvdir | wdir10 (blowing FROM, clockwise from north; circular, not an ML channel) | degree |
+
+Pressure levels (`pl`, 300, 500, 700, 850, 900, 925, 950, 1000 hPa), all `trap`:
+z, t, q, r (fraction, from q, t, p; over water, not clipped), u, v, cc.
+
+Not produced: `es` (not downloaded), `w` (not wanted), `lsp` (= tp − cp), `d2m`
+(carried by q2m and sp). `e` keeps the ERA5 sign (negative = evaporation, as NORA3).
+Float32, zlib 4 + shuffle, one chunk per day (and level), BitRound with NORA3's
+mantissa bits (14 temperatures and z, 16 pressures, 12 otherwise),
+`_FillValue` 9.96921e36, attributes `cell_methods`, `aggregation_rule`,
+`precision_kept_mantissa_bits`, `day_definition`, `time_label`. Files are written
+as `.part` and renamed; existing files are skipped unless `--overwrite`.
+
+Ends of the record: sfc 0000 and all 0606/1818 start on 1940-01-02 (ERA5 starts
+1940-01-01 00 UTC; the 6-hourly surface stamp 1940-01-01 00 does not exist); pl
+0000 starts on 1940-01-01. The last complete days need the stamp after the end of
+the archive: they are added when the next month is downloaded (rerun that month
+with `--overwrite`).
+
+```bash
+python3 -m gradpop.era5.daily --task 961 --print-task      # task 1 = 1940-01, 961 = 2020-01
+python3 -m gradpop.era5.daily --month 2020-01              # one month, interactively
+qsub -t 961 sge/run_era5_daily.sh                          # test month in the queue
+qsub sge/run_era5_daily.sh                                 # 1940-01 .. 2026-11 (1043 tasks, -tc 20)
+```
 
 ## 20CRv3 at NOAA PSL
 
