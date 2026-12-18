@@ -8,7 +8,7 @@ Datasets:
 
 | dataset | status | sub-package |
 |---|---|---|
-| ERA5 (CDS) | downloaded with `~/scripts/cds_era5/` (to be moved in later) | – |
+| ERA5 (Copernicus CDS) | archive complete 1940-01 … 2026-11 (user senorge2); downloader and check | `gradpop.era5` |
 | NOAA-CIRES-DOE 20CRv3 (NOAA PSL) | production downloader (ensemble mean) | `gradpop.c20crv3` |
 
 ## Conventions (all datasets)
@@ -26,9 +26,9 @@ Datasets:
 - Names and units follow ERA5 in the post-processed products; deviations go in
   the file metadata and here.
 - **Never /tmp.** All output (archive, scratch, test runs, logs, pytest's
-  temporary files) goes to Lustre. Scratch root:
-  `/lustre/storeB/project/metkl/klinogrid/tmp` (`gradpop/paths.py`; override
-  with `GRADPOP_SCRATCH`). Scripts refuse an output folder under `/tmp`.
+  temporary files) goes to Lustre. Scratch root: `<Lustre folder of the
+  user>/tmp`, i.e. `/lustre/storeB/project/metkl/klinogrid/tmp` or
+  `.../senorge2/tmp` (`gradpop/paths.py`; override with `GRADPOP_SCRATCH`). Scripts refuse an output folder under `/tmp`.
   Reason: on the PPI login nodes `/tmp` is part of a small root disk shared by
   all users; on 11 Dec 2026 it was full and a test run crashed writing there.
 
@@ -41,6 +41,12 @@ gradpop/
   timeaxis.py      time units, start -> end relabelling, month helpers
   ncio.py          read_box() from local/OPeNDAP files, write_box() archive format
   labelcheck.py    check time labelling of interval fields against ERA5
+  era5/
+    catalog.py     CDS datasets, variables, levels, times, SGE task -> kind/years
+    archive.py     archive file names (unchanged from the original archive)
+    cds.py         CDS request, GRIB -> NetCDF (one file per variable), checks
+    download.py    monthly downloader: pipelined, resumable, done markers
+    check.py       done / missing months, resubmit lines, leftover files
   c20crv3/
     psl.py         PSL paths/URLs (OPeNDAP, NCSS, HTTPS), SI/MO stream, labels, fetch()
     catalog.py     production variable list, task -> year order, stream blocks
@@ -48,6 +54,8 @@ gradpop/
     check.py       done / missing variable-years, resubmit lines
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
+sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
+requirements-era5.txt  extra packages for ERA5 (cdsapi, cfgrib, eccodes, xarray)
 conftest.py        pytest: import path; base temp folder on Lustre when available
 tests/             pytest, synthetic data only (no network)
 docs/              domain note
@@ -66,6 +74,79 @@ If pytest is missing: `python3 -m pip install --user pytest`.
 On PPI, pytest's temporary files go to
 `/lustre/storeB/project/metkl/klinogrid/tmp/pytest_gradpop` (set in
 `conftest.py`; pytest empties that folder at the start of each run).
+
+## ERA5 (Copernicus CDS)
+
+Owner on PPI: **senorge2** (archive, CDS API key `~/.cdsapirc`, SGE project
+`Datakvalitet_og_romlig_analyse`). The archive was built in Nov–Dec 2026 with
+the scripts in `~senorge2/scripts/cds_era5/`; `gradpop.era5` is the same code
+as a package and keeps the archive **exactly** as it is (folders, file names,
+done markers, tasks). It never deletes or overwrites archive files: months with
+a done marker are skipped, existing NetCDF files are kept; only the temporary
+GRIB of a month is removed after its conversion.
+
+Archive: `/lustre/storeB/project/metkl/senorge2/archive/era5/original_bigeu`
+(`paths.era5_archive()`, override with `GRADPOP_ERA5_ARCHIVE`).
+
+```
+nc/sfc/<var>/<YYYY>/era5_sfc_<var>_<YYYYMM>.nc     hourly, 21 variables
+nc/plev/<var>/<YYYY>/era5_plev_<var>_<YYYYMM>.nc   00/06/12/18 UTC, 7 variables x 8 levels
+nc/const/era5_const_{z,lsm}.nc
+done/<kind>/<YYYY>/era5_<kind>_<YYYYMM>.done       month finished and checked
+grib/<kind>/                                       temporary GRIB (one per running task)
+```
+
+- Grid: 0.25°, the bigeu box from CDS (`area` = [85, −30, 30, 65]), 221 × 381.
+- Single levels (`sfc`, all 24 hours): t2m, mx2t, mn2t, d2m, tp, sf, lsp, cp, sd,
+  rsn, msl, sp, u10, v10, fg10, tcc, ssrd, strd, e, ro, tcwv. Accumulated and
+  max/min values at hour *h* cover *h*−1 → *h*. 1940-01: these fields start at
+  07 UTC (737 of 744 hours; accepted).
+- Pressure levels (`plev`, 00/06/12/18 UTC, instantaneous): z, t, q, u, v, w, cc
+  at 300, 500, 700, 850, 900, 925, 950, 1000 hPa.
+- Constants: z (surface geopotential), lsm.
+- CDS renamed `evaporation` → `total_evaporation` on 15 Dec 2026 (data
+  unchanged; NetCDF short name still `e` — to be confirmed on the next download).
+- One CDS request per month and kind (all variables together) as GRIB, converted
+  to one NetCDF per variable: time `valid_time` (double, hours since 1900-01-01;
+  hourly sfc files written before 18 Dec 2026 have int64 time, same values),
+  data float32, zlib 4. A month gets its done marker only when every variable
+  has all its time steps.
+- Months that ended less than 6 days ago are not requested (ERA5T lag). The
+  latest ~3 months are preliminary ERA5T; they are replaced by final ERA5 about
+  3 months later (2026-09 … 11: mid-March 2027).
+
+Setup (once, as senorge2): the venv `era5` on the module Python,
+
+```bash
+source ~/etc/profile_rhel8_python.sh
+python3 -m venv --system-site-packages ~/venvs/era5
+~/venvs/era5/bin/pip install -r ~/projects/gradpop/requirements-era5.txt
+```
+
+then always `source ~/etc/profile_rhel8_python.sh era5`. The ERA5 tests need
+cfgrib/eccodes and are skipped without them.
+
+Use (from `~/projects/gradpop`):
+
+```bash
+python3 -m gradpop.era5.check                              # done / missing, resubmit lines
+python3 -m gradpop.era5.download --task 58 --print-task    # task 58 = plev 2024-2026
+qsub -t 58 sge/run_era5.sh                                 # one task (done months skipped)
+qsub -t 16-18 sge/run_era5.sh                              # one range per qsub
+python3 -m gradpop.era5.download --kind sfc --years 2020 2020 --months 1 \
+    --outdir /lustre/storeB/project/metkl/senorge2/tmp/era5_test --area 61 10 59 12
+python3 -m gradpop.era5.download --kind const              # z, lsm (done once)
+```
+
+Logs: `/lustre/storeB/project/metkl/senorge2/log/cds_era5/era5_bigeu.o<job>.<task>`
+(`grep FAILED`; each task ends with `finished: N ok, M failed` and
+`exit code N`). Each task needs < 1 GB; most of the time is the CDS queue
+(about 45–120 min per sfc month, 20–35 min per plev month).
+
+Notes from the archive run: jobs were killed from outside twice (9 and 13 Dec
+2026, cluster events); resubmitting the same tasks resumed cleanly (a leftover
+GRIB is converted without a new download; leftover `*.part` files are
+incomplete and can be deleted when no task is running).
 
 ## 20CRv3 at NOAA PSL
 
@@ -190,6 +271,10 @@ applied on PPI with `git am 00NN-name.patch` (once) and pushed from there.
 `*.patch` is in `.gitignore`.
 
 ## References
+
+ERA5: Hersbach et al. (2020, QJRMS, doi:10.1002/qj.3803); Copernicus Climate
+Change Service (C3S) Climate Data Store: ERA5 hourly data on single levels
+(doi:10.24381/cds.adbb2d47) and on pressure levels from 1940 to present.
 
 20CRv3: Slivinski et al. (2019, QJRMS, doi:10.1002/qj.3598); Slivinski et al.
 (2021, J. Climate, doi:10.1175/JCLI-D-20-0505.1); dataset doi:10.5065/H93G-WS83.

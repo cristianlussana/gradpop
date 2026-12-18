@@ -1,0 +1,9 @@
+# Extra packages for gradpop.era5 (venv ~/venvs/era5 on the module Python 3.10,
+# created with --system-site-packages; user senorge2). Versions as installed for
+# the archive run (Nov-Dec 2026); pin exact versions after `pip freeze` on PPI.
+cdsapi
+requests
+xarray
+cfgrib
+eccodes
+netCDF4
