@@ -64,11 +64,13 @@ gradpop/
     qc.py          archive quality check: done markers, monthly statistics, New-Year steps
     sixh.py        3-hourly archive -> 6-hourly files with NORA3 names and units
     daily.py       daily files 0606/1818/0000 from the 6-hourly files (gradpop.post engine)
+    zarr.py        daily Zarr (anemoi) stores: config for gradpop.post.zarr
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 sge/run_20crv3_qc.sh  SGE array job: archive QC, one task per decade, -tc 10
 sge/run_20crv3_6h.sh  SGE array job: 20CRv3 6-hourly files, one task per year, -tc 10
 sge/run_20crv3_daily.sh  SGE array job: 20CRv3 daily files, one task per year, -tc 10
+sge/run_20crv3_zarr.sh, sge/submit_20crv3_zarr.sh  20CRv3 Zarr stores (init -> load -> final)
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
 sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
 sge/run_era5_zarr.sh, sge/submit_era5_zarr.sh  ERA5 Zarr stores (init -> load -> final)
@@ -482,6 +484,39 @@ A year needs the 6-hourly files of its neighbouring months too (31 Dec of the
 year before, 1 Jan of the year after), so run it after the 6-hourly step is
 complete. Logs: `<archive>/log/daily/run_20crv3_daily_<YYYY>_<job>.<task>.log`,
 ending with `exit code N`.
+
+## 20CRv3 Zarr stores for anemoi / the WeatherGenerator
+
+`gradpop.c20crv3.zarr` gives the shared builder (`gradpop.post.zarr`, as ERA5
+and NORA3) its configuration. Stores, one per day definition and period:
+
+```
+<archive>/zarr/daily/<def>/20crv3-1p0-bigeu-daily-<def>-<Y0>-<Y1>-v1.zarr
+```
+
+Periods: 1836-1850 (from the first complete day, 1836-01-02), then decades
+as NORA3: 1851-1860, …, 2001-2010, 2011-2020 (ends 2015-12-31; 0000 ends
+2015-12-30). 18 stores per definition, 54 in all. Variables: the daily fields
+(pressure levels as `<var>_<hPa>`), constants `z` (hgt_sfc × 9.80665) and
+`lsm` (land), and the 6 forcings. Statistics over all days 1836-01-02 …
+2015-12-31, written into every store by `stats`.
+
+Runs in the anemoi environment (`source ~/etc/profile_anemoi.sh`;
+`~/venvs/anemoi`, env/). After all daily files exist:
+
+```bash
+cd ~/projects/gradpop
+sge/submit_20crv3_zarr.sh 0606 1951        # one store first; check its logs
+sge/submit_20crv3_zarr.sh all              # all 54: three chains (one per definition),
+                                           # each store waiting for the previous one
+source ~/etc/profile_anemoi.sh
+python3 -m gradpop.c20crv3.zarr list       # state of every store
+python3 -m gradpop.c20crv3.zarr stats      # when all are built: combined statistics
+python3 -m gradpop.c20crv3.zarr wg 0606    # WeatherGenerator stream block
+```
+
+Logs: `<archive>/zarr/logs/<def>/<name>_<step>.log`, ending with `exit code N`.
+A failed step exits with 100, so the waiting jobs stay on hold (Eqw).
 
 ## 20CRv3 step 0: access test
 
