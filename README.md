@@ -62,9 +62,11 @@ gradpop/
     download.py    production downloader: one year, whole files over HTTPS, box cut
     check.py       done / missing variable-years, resubmit lines
     qc.py          archive quality check: done markers, monthly statistics, New-Year steps
+    sixh.py        3-hourly archive -> 6-hourly files with NORA3 names and units
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 sge/run_20crv3_qc.sh  SGE array job: archive QC, one task per decade, -tc 10
+sge/run_20crv3_6h.sh  SGE array job: 20CRv3 6-hourly files, one task per year, -tc 10
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
 sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
 sge/run_era5_zarr.sh, sge/submit_era5_zarr.sh  ERA5 Zarr stores (init -> load -> final)
@@ -394,6 +396,54 @@ Output in `<archive>/qc/`: `part/qc_part_<Y0>_<Y1>.nc` per decade,
 and the text reports. Logs: `<archive>/log/qc/run_20crv3_qc_<Y0>_<job>.<task>.log`,
 ending with `exit code N` (1 if a monthly file is missing). Expected time:
 some minutes to half an hour per decade.
+
+## 20CRv3 6-hourly files (NORA3 names and units)
+
+`gradpop.c20crv3.sixh` turns the 3-hourly archive into 6-hourly files, the
+first product step (daily files and Zarr follow, through `gradpop.post`):
+
+```
+<archive>/6h/sfc/<name>/<YYYY>/20crv3_6h_sfc_<name>_<YYYYMM>.nc   23 variables
+<archive>/6h/pl/<name>/<YYYY>/20crv3_6h_pl_<name>_<YYYYMM>.nc     z t q u v w, 9 levels
+```
+
+Stamps 00/06/12/18 UTC of the days of the month, for every variable. Period
+fields cover (T-6h, T] and have `time_bnds`; instantaneous fields are the value
+at T. From the two 3-hourly values at T-3h and T (end-labelled at PSL):
+
+| 6-hourly | from | rule | units |
+|---|---|---|---|
+| t2m | air2m | mean of T-3h and T | K |
+| mx2t, mn2t | tmax2m, tmin2m | max / min | K |
+| tp | apcp | sum | kg m-2 |
+| ssrd, strd | dswrf, dlwrf | mean x 21600 s | J m-2 |
+| e | lhtfl | −mean x 21600 / 2.501e6 (negative = evaporation) | kg m-2 |
+| slhf, sshf | lhtfl, shtfl | −mean x 21600 (ERA5 sign: downward positive) | J m-2 |
+| msl, sp, q2m, tcwv, sd | prmsl, pres, shum2m, pr_wtr, weasd | value at T | Pa, Pa, kg kg-1, kg m-2, kg m-2 |
+| tcc | tcdc | /100, clipped to 0..1 | 1 |
+| sde, snowc | snod, snowc | value at T, 0 over open water | m, % |
+| rsn | weasd / snod | where snow depth ≥ 1 cm, else 100 | kg m-3 |
+| skt, blh, siconc | skt, hpbl, icec | value at T | K, m, 1 |
+| u10, v10 | uwnd10m, vwnd10m | value at T | m s-1 |
+| z, t, q, u, v, w (pl) | hgt x 9.80665, air, shum, uwnd, vwnd, omega | value at T | m2 s-2, K, kg kg-1, m s-1, m s-1, Pa s-1 |
+
+At 00 UTC on the 1st the value at T-3h comes from the previous month's file; at
+1836-01-01 00 UTC there is none, so the period fields are missing at that one
+stamp. Not available in 20CRv3: fg10, sf, cp, ro. Wind speed and direction
+(si10, wdir10) and relative humidity (r) are derived in the daily step, as for
+ERA5. Every file notes the production stream and the stream joins (snow can
+jump on 1 January of years ending in 1 and 6; see the QC).
+
+```bash
+source ~/etc/profile_rhel8_python.sh
+cd ~/projects/gradpop
+python3 -m gradpop.c20crv3.sixh --year 1950 --months 1      # quick look, one month
+qsub -t 115 sge/run_20crv3_6h.sh                            # one year (1950)
+qsub sge/run_20crv3_6h.sh                                   # all years (existing files are skipped)
+```
+
+Logs: `<archive>/log/6h/run_20crv3_6h_<YYYY>_<job>.<task>.log`, ending with
+`exit code N`. A failing variable-month is reported and the year goes on.
 
 ## 20CRv3 step 0: access test
 
