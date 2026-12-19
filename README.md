@@ -352,16 +352,19 @@ and ~4-5 days for 1836-2015 with 3 tasks; `h_rt=12:00:00` leaves margin.
 
 Part A, `markers`: reads only the done markers (seconds). Per variable-year:
 missing values (the expected ones of the land-only `snod`/`snowc` kept apart;
-any other missing value is listed), land-only years whose missing count is
-unusual, file sizes far from the other years of the same variable, download
-speeds, total volume.
+any other missing value is listed), land-only missing values per time step
+(per decade, and years far from their ±5 neighbouring years), file sizes far
+from the neighbouring years of the same variable, download speeds, total
+volume. "Far from the neighbours" = robust z > 4 of the residual from a robust
+straight line (Theil–Sen) through the ±5 neighbouring years, so slow trends
+(e.g. fewer `snod` values as Arctic sea ice shrinks) are not flagged.
 
 Part B, `part` + `merge`: reads the monthly files. Series: the 21 surface
 fields and the 6 pressure-level fields at 850 and 500 hPa (33). Regions: the
 whole box, Norway (58–71N, 5–31E), Norway land (land fraction ≥ 0.5 from the
 constant `land`). Per series, region and month: mean, minimum, maximum,
 missing count, number of values outside generous physical limits (`LIMITS` in
-`qc.py`). Per year: the mean of all stamps on 1 January and on 31 December.
+`qc.py`; `tcdc` up to 100.5 %, PSL's packing rounding). Per year: the mean of all stamps on 1 January and on 31 December.
 `merge` computes the New-Year steps (1 Jan Y − 31 Dec Y−1) and flags a step at
 a production-stream join (1 Jan of 1841, 1846, …, 2011; 1981 is also the SI →
 MO switch) when its robust z-score against the ordinary New Years of the same
@@ -376,7 +379,15 @@ python3 -m gradpop.c20crv3.qc markers     # part A: qc/markers.csv, qc/markers_r
 qsub -t 18 sge/run_20crv3_qc.sh           # part B, one decade first (2006-2015)
 qsub sge/run_20crv3_qc.sh                 # all 18 decades (done decades are simply redone)
 python3 -m gradpop.c20crv3.qc merge       # qc/qc_20crv3_summary.nc, qc/qc_report.txt
+python3 -m gradpop.c20crv3.qc jumps --series weasd   # where the join jumps sit (a few minutes)
 ```
+
+`jumps` reads 31 December and 1 January of every New Year of one series
+(`--series weasd`, `snod`, `icec`, `air_850`, …) and writes
+`qc/jumps_<series>.nc`: the step map per year (year × latitude × longitude),
+a robust z-score per grid point against the ordinary New Years, and the median
+and robust SD of the ordinary steps. It prints, for each join, the share of
+grid points with |z| > 4 and the strongest point.
 
 Output in `<archive>/qc/`: `part/qc_part_<Y0>_<Y1>.nc` per decade,
 `qc_20crv3_summary.nc` (a few MB; dimensions series × region × year × month)

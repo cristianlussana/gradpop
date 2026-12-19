@@ -10,6 +10,9 @@ Part B  `part`     from the data, one SGE task per decade (sge/run_20crv3_qc.sh)
         mean, min, max, missing count, values outside physical limits; plus the
         mean of 1 January and 31 December of every year.
         -> qc/part/qc_part_<Y0>_<Y1>.nc
+        `jumps`    maps of the New-Year step of one series (default weasd), every
+                   year, with a robust z-score per grid point against the ordinary
+                   New Years: where a join jump sits. -> qc/jumps_<series>.nc
         `merge`    joins the parts, computes the New-Year steps (1 Jan Y minus
         31 Dec Y-1) and flags steps at the production-stream joins (1 Jan of
         1841, 1846, ..., 2011) and the SI -> MO switch (1981) whose robust
@@ -20,6 +23,7 @@ Usage (PPI, repo folder, module Python):
     python3 -m gradpop.c20crv3.qc markers
     qsub sge/run_20crv3_qc.sh                 # Part B, 18 tasks (decades)
     python3 -m gradpop.c20crv3.qc merge
+    python3 -m gradpop.c20crv3.qc jumps --series weasd    # interactive, a few minutes
 Never writes to /tmp.
 """
 from __future__ import annotations
@@ -57,7 +61,8 @@ LIMITS = {
     "shum2m": (0, 0.05), "uwnd10m": (-80, 80), "vwnd10m": (-80, 80),
     "apcp": (0, 300), "weasd": (0, 1e6), "snod": (0, 100),
     "dswrf": (0, 1400), "dlwrf": (30, 700), "lhtfl": (-500, 1500), "shtfl": (-1000, 1500),
-    "prmsl": (87000, 110000), "pres": (45000, 110000), "tcdc": (0, 100),
+    "prmsl": (87000, 110000), "pres": (45000, 110000),
+    "tcdc": (0, 100.5),                   # PSL packing gives up to 100.5 %
     "pr_wtr": (0, 120), "snowc": (0, 100), "hpbl": (0, 8000), "icec": (0, 1),
     "air": (170, 330), "hgt": (-1000, 13000), "shum": (0, 0.05),
     "uwnd": (-150, 150), "vwnd": (-150, 150), "omega": (-20, 20),
@@ -130,6 +135,31 @@ def robust_z(x, ref):
         return np.where(np.isclose(x, med), 0.0, np.inf * np.sign(x - med))
 
 
+def neighbour_z(x, half=5):
+    """Robust z of each value against its neighbours: residual from a robust
+    straight line (Theil-Sen) through the values within +-`half` positions
+    (itself excluded; the window keeps 2*half neighbours at the ends), scaled
+    by the robust SD of all residuals. A slow trend gives small residuals and a
+    single odd year stands out. Constant series give 0."""
+    x = np.asarray(x, float)
+    n = x.size
+    pos = np.arange(n, dtype=float)
+    res = np.full(n, np.nan)
+    for i in range(n):
+        lo = min(max(0, i - half), max(0, n - 1 - 2 * half))
+        idx = [k for k in range(lo, min(n, lo + 2 * half + 1)) if k != i and np.isfinite(x[k])]
+        if len(idx) < 2:
+            continue
+        px, py = pos[idx], x[idx]
+        dx = px[:, None] - px[None, :]
+        dy = py[:, None] - py[None, :]
+        up = np.triu(np.ones_like(dx, bool), 1)
+        slope = np.median(dy[up] / dx[up])
+        icpt = np.median(py - slope * px)
+        res[i] = x[i] - (icpt + slope * pos[i])
+    return robust_z(res, res)
+
+
 # ----------------------------------------------------------------------------
 # Part A: done markers
 # ----------------------------------------------------------------------------
@@ -145,6 +175,7 @@ def markers_main(args):
             m = json.load(open(p))
             months = m.get("months", {})
             miss = [x.get("missing", 0) for x in months.values()]
+            steps = sum(int((x.get("shape") or [0])[0]) for x in months.values())
             secs = m.get("download_seconds") or float("nan")
             rows.append(dict(
                 kind=v.kind_dir, key=v.key, year=y, done=1, land_only=int(v.land_only),
@@ -152,11 +183,13 @@ def markers_main(args):
                 mb_per_s=round(m.get("bytes", 0) / 1e6 / secs, 2) if secs and secs > 0 else float("nan"),
                 total_s=m.get("total_seconds", float("nan")), n_months=len(months),
                 missing_total=sum(miss), missing_min=min(miss) if miss else 0,
-                missing_max=max(miss) if miss else 0))
+                missing_max=max(miss) if miss else 0, n_steps=steps,
+                missing_per_step=round(sum(miss) / steps, 1) if steps else float("nan")))
     os.makedirs(os.path.join(root, "qc"), exist_ok=True)
     out_csv = os.path.join(root, "qc", "markers.csv")
     cols = ["kind", "key", "year", "done", "land_only", "bytes", "download_s", "mb_per_s",
-            "total_s", "n_months", "missing_total", "missing_min", "missing_max"]
+            "total_s", "n_months", "n_steps", "missing_total", "missing_min", "missing_max",
+            "missing_per_step"]
     with open(out_csv, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -178,7 +211,8 @@ def markers_main(args):
     unexp = [r for r in done if not r["land_only"] and r["missing_total"] > 0]
     lines += [f"  {r['kind']}/{r['key']} {r['year']}: {r['missing_total']}" for r in unexp] or ["  none"]
 
-    lines.append("\nland-only fields: missing values per month (expected over open sea)")
+    lines.append("\nland-only fields: missing values per time step (expected over open water)\n"
+                 "  (a year is unusual if far from its +-5 neighbouring years; slow trends are expected)")
     for v in catalog.SFC:
         if not v.land_only:
             continue
@@ -186,20 +220,23 @@ def markers_main(args):
         if not rs:
             lines.append(f"  {v.key}: no years done")
             continue
-        per = np.array([r["missing_total"] / max(r["n_months"], 1) for r in rs])
-        z = robust_z(per, per)
-        lines.append(f"  {v.key}: median {np.median(per):.0f} per month, range "
-                     f"{per.min():.0f}..{per.max():.0f}")
-        for r, zz, pp in zip(rs, z, per):
+        per = np.array([r["missing_per_step"] for r in rs], float)
+        yrs = np.array([r["year"] for r in rs])
+        lines.append(f"  {v.key}: median {np.nanmedian(per):.0f} per step, range "
+                     f"{np.nanmin(per):.0f}..{np.nanmax(per):.0f}")
+        dec = [f"{d}s {np.nanmean(per[(yrs >= d) & (yrs < d + 10)]):.0f}"
+               for d in range(10 * (FIRST // 10), LAST + 1, 10) if ((yrs >= d) & (yrs < d + 10)).any()]
+        lines.append("    by decade: " + ", ".join(dec))
+        for r, zz, pp in zip(rs, neighbour_z(per), per):
             if abs(zz) > Z_FLAG:                 # nan -> False, inf -> True
-                lines.append(f"    unusual: {r['year']} {pp:.0f} per month (z={zz:.1f})")
+                lines.append(f"    unusual: {r['year']} {pp:.0f} per step (z={zz:.1f})")
 
-    lines.append("\nfile sizes (robust z > 4 within a variable):")
+    lines.append("\nfile sizes (robust z > 4 against the +-5 neighbouring years of the variable):")
     nsize = 0
     for v in catalog.SFC + catalog.PLEVV:
         rs = [r for r in done if r["key"] == v.key and r["kind"] == v.kind_dir]
         b = np.array([r["bytes"] for r in rs], float)
-        for r, zz in zip(rs, robust_z(b, b)):
+        for r, zz in zip(rs, neighbour_z(b)):
             if abs(zz) > Z_FLAG:
                 nsize += 1
                 lines.append(f"  {r['kind']}/{r['key']} {r['year']}: {r['bytes'] / 1e6:.1f} MB (z={zz:.1f})")
@@ -504,6 +541,107 @@ def merge_main(args):
 
 
 # ----------------------------------------------------------------------------
+# jumps: step maps of one series
+# ----------------------------------------------------------------------------
+def _day_mean(path, var, level, day):
+    got = _read_month(path, var, level)
+    if got is None:
+        return None, None, None
+    t, d, lat, lon = got
+    sel = t.astype("datetime64[D]") == np.datetime64(day)
+    if not sel.any():
+        return None, lat, lon
+    with np.errstate(invalid="ignore"):
+        return np.nanmean(d[sel], axis=0), lat, lon
+
+
+def series_by_name(name):
+    for n, v, L in series_list():
+        if n == name:
+            return v, L
+    raise SystemExit(f"unknown series {name!r}; one of: {', '.join(n for n, _, _ in series_list())}")
+
+
+def jumps_main(args):
+    root = args.archive_root
+    v, level = series_by_name(args.series)
+    years = list(range(max(FIRST + 1, args.first), min(LAST, args.last) + 1))
+    step = None
+    lat = lon = None
+    nmiss = 0
+    for k, y in enumerate(years):
+        last, la, lo = _day_mean(month_path(root, v, y - 1, 12), v.key, level, f"{y - 1:04d}-12-31")
+        first, la2, lo2 = _day_mean(month_path(root, v, y, 1), v.key, level, f"{y:04d}-01-01")
+        la, lo = (la, lo) if la is not None else (la2, lo2)
+        if step is None and la is not None:
+            lat, lon = np.asarray(la), np.asarray(lo)
+            step = np.full((len(years), lat.size, lon.size), np.nan, np.float32)
+        if last is None or first is None:
+            nmiss += 1
+            continue
+        step[k] = first - last
+    if step is None:
+        print(f"no files for {args.series} in {root}", file=sys.stderr)
+        return 1
+    join = np.array([is_join(y) for y in years])
+    special = join | (np.array(years) == STREAM_SWITCH_YEAR)
+    ref = step[~special]
+    with np.errstate(invalid="ignore"), warnings_off():
+        med = np.nanmedian(ref, axis=0)
+        sd = 1.4826 * np.nanmedian(np.abs(ref - med), axis=0)
+        z = np.where(sd > 0, (step - med) / np.where(sd > 0, sd, 1), np.nan).astype(np.float32)
+
+    out = os.path.join(root, "qc", f"jumps_{args.series}.nc")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with netCDF4.Dataset(out + ".part", "w") as ds:
+        ds.createDimension("year", len(years))
+        ds.createDimension("latitude", lat.size)
+        ds.createDimension("longitude", lon.size)
+        ds.createVariable("year", "i4", ("year",))[:] = years
+        ds.createVariable("latitude", "f8", ("latitude",))[:] = lat
+        ds.createVariable("longitude", "f8", ("longitude",))[:] = lon
+        ds.createVariable("is_join", "i1", ("year",))[:] = join.astype(np.int8)
+        for name, arr, ln in (("step", step, "mean of 1 Jan (year) minus mean of 31 Dec (year - 1)"),
+                              ("z", z, "robust z of step against the ordinary New Years, per grid point")):
+            x = ds.createVariable(name, "f4", ("year", "latitude", "longitude"), zlib=True,
+                                  complevel=4, fill_value=np.float32(np.nan))
+            x.long_name = ln
+            x[:] = arr
+        for name, arr, ln in (("ordinary_median", med, "median step of the ordinary New Years"),
+                              ("ordinary_sd", sd, "robust SD (1.4826 MAD) of the ordinary steps")):
+            x = ds.createVariable(name, "f4", ("latitude", "longitude"), fill_value=np.float32(np.nan))
+            x.long_name = ln
+            x[:] = arr.astype(np.float32)
+        ds.series = args.series
+        ds.history = f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} gradpop {__version__} c20crv3.qc jumps"
+    os.replace(out + ".part", out)
+
+    print(f"gradpop {__version__} 20CRv3 QC jumps  series {args.series}  years {years[0]}-{years[-1]}")
+    print(f"New Years without both files: {nmiss}")
+    print("joins: share of grid points with |z| > 4, and the strongest point (lat, lon, step, z)")
+    for k, y in enumerate(years):
+        if not special[k] or not np.isfinite(z[k]).any():
+            continue
+        zk = z[k]
+        share = np.nanmean(np.abs(zk) > Z_FLAG)
+        i, j = np.unravel_index(np.nanargmax(np.abs(zk)), zk.shape)
+        print(f"  {y}: {100 * share:5.1f} %   ({lat[i]:.0f}N, {lon[j]:.0f}E) step {step[k, i, j]:.4g}, z {zk[i, j]:.1f}")
+    print(f"written: {out} ({os.path.getsize(out) / 1e6:.1f} MB)")
+    return 0
+
+
+class warnings_off:
+    def __enter__(self):
+        import warnings
+        self._c = warnings.catch_warnings()
+        self._c.__enter__()
+        warnings.simplefilter("ignore", RuntimeWarning)
+
+    def __exit__(self, *a):
+        return self._c.__exit__(*a)
+
+
+# ----------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--archive-root", default=DEFAULT_ARCHIVE)
@@ -514,11 +652,16 @@ def main(argv=None):
     g.add_argument("--task", type=int, help=f"1..{N_DECADES}: 1 = 1836-1845, ..., 18 = 2006-2015")
     g.add_argument("--years", type=int, nargs=2, metavar=("Y0", "Y1"))
     sub.add_parser("merge", help="Part B: join the decades, steps, flags, report")
+    p = sub.add_parser("jumps", help="maps of the New-Year step of one series")
+    p.add_argument("--series", default="weasd", help="e.g. weasd, snod, icec, air_850 (default weasd)")
+    p.add_argument("--first", type=int, default=FIRST + 1, help="first 1 January (default 1837)")
+    p.add_argument("--last", type=int, default=LAST)
     args = ap.parse_args(argv)
     if paths.is_tmp(args.archive_root):
         print("never write to /tmp: give an --archive-root on Lustre", file=sys.stderr)
         return 2
-    return {"markers": markers_main, "part": part_main, "merge": merge_main}[args.cmd](args)
+    return {"markers": markers_main, "part": part_main, "merge": merge_main,
+            "jumps": jumps_main}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -177,28 +177,75 @@ def test_merge_without_parts(tmp_path, capsys):
 
 
 # --- part A -----------------------------------------------------------------
-def _marker(root, v, y, nbytes, secs, missing):
+def _marker(root, v, y, nbytes, secs, per_step):
+    """Done marker with 8 steps per day (leap years have more) and `per_step`
+    missing values per time step."""
+    import calendar
     p = done_path(root, v, y)
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    months = {f"{y}{m:02d}": dict(missing=missing, shape=[1]) for m in range(1, 13)}
+    months = {}
+    for m in range(1, 13):
+        n = 8 * calendar.monthrange(y, m)[1]
+        months[f"{y}{m:02d}"] = dict(missing=int(per_step * n), shape=[n, 56, 96])
     json.dump(dict(bytes=nbytes, download_seconds=secs, total_seconds=secs + 5,
                    months=months), open(p, "w"))
 
 
 def test_markers(tmp_path, capsys):
     root = str(tmp_path)
-    for y in range(1836, 1846):
-        _marker(root, catalog.BY_KEY["air2m"], y, 100e6 + y, 10.0, 0)
-        _marker(root, catalog.BY_KEY["snowc"], y, 100e6, 10.0, 2000)
-    _marker(root, catalog.BY_KEY["snowc"], 1846, 100e6, 10.0, 9000)       # unusual gaps
-    _marker(root, catalog.BY_KEY["air2m"], 1846, 10e6, 10.0, 3)           # small + NaN
+    for y in range(1836, 1866):                       # 1836, 1840, ... are leap years
+        _marker(root, catalog.BY_KEY["air2m"], y, 100e6 + 1e5 * (y % 3), 10.0, 0)
+        _marker(root, catalog.BY_KEY["snowc"], y, 100e6, 10.0, 3053)            # fixed mask
+        _marker(root, catalog.BY_KEY["snod"], y, 100e6 + 1e6 * (y - 1836), 10.0,
+                2000 + 10 * (y - 1836) + 3 * (y % 2))                            # trend
+    _marker(root, catalog.BY_KEY["snowc"], 1866, 100e6, 10.0, 9000)            # unusual gaps
+    _marker(root, catalog.BY_KEY["air2m"], 1866, 10e6, 10.0, 0.01)             # small + NaN
     assert qc.main(["--archive-root", root, "markers"]) == 0
     out = capsys.readouterr().out
-    assert "variable-years done: 22 /" in out
-    assert "sfc/air2m 1846: 36" in out                          # unexpected missing
-    assert "unusual: 1846 9000 per month" in out
-    assert "sfc/air2m 1846: 10.0 MB" in out
+    assert "variable-years done: 92 /" in out
+    assert "sfc/air2m 1866: " in out                            # unexpected missing
+    assert "unusual: 1866 9000 per step" in out
+    snowc_block = out.split("snowc:")[1].split("\n\n")[0]
+    assert snowc_block.count("unusual") == 1                    # leap years not flagged
+    snod_block = out.split("snod:")[1].split("snowc:")[0]
+    assert "unusual" not in snod_block and "by decade: 1830s" in snod_block   # trend not flagged
+    sizes = out.split("file sizes")[1].split("download speed")[0]
+    assert "sfc/air2m 1866: 10.0 MB" in sizes and "snod" not in sizes
     assert os.path.exists(os.path.join(root, "qc", "markers.csv"))
+
+
+def test_neighbour_z():
+    x = np.arange(50, dtype=float) * 3 + np.tile([0.0, 0.5], 25)     # trend + wiggle
+    assert np.nanmax(np.abs(qc.neighbour_z(x))) < 4
+    x[20] += 100
+    z = qc.neighbour_z(x)
+    assert z[20] > 4 and np.sum(np.abs(z) > 4) == 1
+    assert np.all(qc.neighbour_z(np.full(10, 7.0)) == 0)
+
+
+def test_tcdc_packing_limit():
+    assert qc.LIMITS["tcdc"] == (0, 100.5)
+
+
+def test_jumps(archive, capsys):
+    assert qc.main(["--archive-root", archive, "jumps", "--series", "air2m",
+                    "--first", "1837", "--last", "1846"]) == 0
+    out = capsys.readouterr().out
+    line = [l for l in out.splitlines() if l.strip().startswith("1841:")][0]
+    assert "100.0 %" in line                                    # the whole box jumps
+    with netCDF4.Dataset(os.path.join(archive, "qc", "jumps_air2m.nc")) as ds:
+        yrs = ds["year"][:].tolist()
+        st = ds["step"][:]
+        assert yrs == list(range(1837, 1847))
+        assert st.shape == (10, LAT.size, LON.size)
+        assert abs(np.mean(st[yrs.index(1841)]) - JUMP) < 0.3
+        assert abs(np.mean(st[yrs.index(1842)]) + JUMP) < 0.3
+        assert ds["is_join"][:][yrs.index(1846)] == 1
+
+
+def test_jumps_unknown_series(archive):
+    with pytest.raises(SystemExit):
+        qc.main(["--archive-root", archive, "jumps", "--series", "nope"])
 
 
 def test_refuses_tmp(monkeypatch):
