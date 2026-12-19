@@ -9,7 +9,7 @@ Datasets:
 | dataset | status | sub-package |
 |---|---|---|
 | ERA5 (Copernicus CDS) | archive complete 1940-01 … 2026-11 (user senorge2); downloader and check | `gradpop.era5` |
-| NOAA-CIRES-DOE 20CRv3 (NOAA PSL) | production downloader (ensemble mean) | `gradpop.c20crv3` |
+| NOAA-CIRES-DOE 20CRv3 (NOAA PSL) | archive complete 1836–2015, ensemble mean (user klinogrid); downloader, check, archive QC | `gradpop.c20crv3` |
 
 ## Conventions (all datasets)
 
@@ -61,8 +61,10 @@ gradpop/
     catalog.py     production variable list, task -> year order, stream blocks
     download.py    production downloader: one year, whole files over HTTPS, box cut
     check.py       done / missing variable-years, resubmit lines
+    qc.py          archive quality check: done markers, monthly statistics, New-Year steps
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
+sge/run_20crv3_qc.sh  SGE array job: archive QC, one task per decade, -tc 10
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
 sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
 sge/run_era5_zarr.sh, sge/submit_era5_zarr.sh  ERA5 Zarr stores (init -> load -> final)
@@ -343,6 +345,44 @@ reported and the task goes on; rerunning only redoes what has no done marker.
 Measured on PPI (task 1 = 1940, 12 Dec 2026): 52 GB of PSL files, 1 h 50 min
 (surface files ~3 MB/s, pressure-level files 8.5-12 MB/s). So ~2 h per year
 and ~4-5 days for 1836-2015 with 3 tasks; `h_rt=12:00:00` leaves margin.
+
+## 20CRv3 archive quality check
+
+`gradpop.c20crv3.qc` checks the downloaded archive (Lustre only, no PSL).
+
+Part A, `markers`: reads only the done markers (seconds). Per variable-year:
+missing values (the expected ones of the land-only `snod`/`snowc` kept apart;
+any other missing value is listed), land-only years whose missing count is
+unusual, file sizes far from the other years of the same variable, download
+speeds, total volume.
+
+Part B, `part` + `merge`: reads the monthly files. Series: the 21 surface
+fields and the 6 pressure-level fields at 850 and 500 hPa (33). Regions: the
+whole box, Norway (58–71N, 5–31E), Norway land (land fraction ≥ 0.5 from the
+constant `land`). Per series, region and month: mean, minimum, maximum,
+missing count, number of values outside generous physical limits (`LIMITS` in
+`qc.py`). Per year: the mean of all stamps on 1 January and on 31 December.
+`merge` computes the New-Year steps (1 Jan Y − 31 Dec Y−1) and flags a step at
+a production-stream join (1 Jan of 1841, 1846, …, 2011; 1981 is also the SI →
+MO switch) when its robust z-score against the ordinary New Years of the same
+series and region is above 4 (z = (x − median) / (1.4826 · MAD)). This is
+meant for the slow fields (`weasd`, `snod`, `snowc`, `icec`, also `skt`);
+for fast fields the day-to-day weather hides most jumps.
+
+```bash
+source ~/etc/profile_rhel8_python.sh
+cd ~/projects/gradpop
+python3 -m gradpop.c20crv3.qc markers     # part A: qc/markers.csv, qc/markers_report.txt
+qsub -t 18 sge/run_20crv3_qc.sh           # part B, one decade first (2006-2015)
+qsub sge/run_20crv3_qc.sh                 # all 18 decades (done decades are simply redone)
+python3 -m gradpop.c20crv3.qc merge       # qc/qc_20crv3_summary.nc, qc/qc_report.txt
+```
+
+Output in `<archive>/qc/`: `part/qc_part_<Y0>_<Y1>.nc` per decade,
+`qc_20crv3_summary.nc` (a few MB; dimensions series × region × year × month)
+and the text reports. Logs: `<archive>/log/qc/run_20crv3_qc_<Y0>_<job>.<task>.log`,
+ending with `exit code N` (1 if a monthly file is missing). Expected time:
+some minutes to half an hour per decade.
 
 ## 20CRv3 step 0: access test
 
