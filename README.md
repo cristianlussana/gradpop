@@ -63,10 +63,12 @@ gradpop/
     check.py       done / missing variable-years, resubmit lines
     qc.py          archive quality check: done markers, monthly statistics, New-Year steps
     sixh.py        3-hourly archive -> 6-hourly files with NORA3 names and units
+    daily.py       daily files 0606/1818/0000 from the 6-hourly files (gradpop.post engine)
     test_access.py step-0 access test (see below)
 sge/run_20crv3.sh  SGE array job: one task per year, -tc 3
 sge/run_20crv3_qc.sh  SGE array job: archive QC, one task per decade, -tc 10
 sge/run_20crv3_6h.sh  SGE array job: 20CRv3 6-hourly files, one task per year, -tc 10
+sge/run_20crv3_daily.sh  SGE array job: 20CRv3 daily files, one task per year, -tc 10
 sge/run_era5.sh    SGE array job (user senorge2): one task per kind x 3 years, -tc 3
 sge/run_era5_daily.sh  SGE array job (user senorge2): ERA5 daily files, one task per month
 sge/run_era5_zarr.sh, sge/submit_era5_zarr.sh  ERA5 Zarr stores (init -> load -> final)
@@ -444,6 +446,42 @@ qsub sge/run_20crv3_6h.sh                                   # all years (existin
 
 Logs: `<archive>/log/6h/run_20crv3_6h_<YYYY>_<job>.<task>.log`, ending with
 `exit code N`. A failing variable-month is reported and the year goes on.
+
+## 20CRv3 daily files (0606, 1818, 0000)
+
+`gradpop.c20crv3.daily` describes 20CRv3 to the shared daily engine
+(`gradpop.post.daily`, as ERA5) and reads the 6-hourly files:
+
+```
+<archive>/daily/<0606|1818|0000>/<sfc|pl>/YYYY/20crv3_daily_<def>_<kind>_YYYYMM.nc
+```
+
+NORA3 day definitions, rules, BitRound and file conventions (see the ERA5
+daily section). Surface (25): `t2m` mean4 (= mean of the 8 three-hourly values
+ending in the day); `mx2t` max4; `mn2t` min4; `tp`, `ssrd`, `strd`, `e`,
+`slhf`, `sshf` sum; trapezoidal `msl`, `sp`, `q2m`, `tcc`, `tcwv`, `sd`,
+`sde`, `rsn`, `snowc`, `skt`, `blh`, `siconc`, `u10`, `v10`, `si10`;
+`wdir10` from the daily mean wind. Pressure levels (7 on 300 … 1000 hPa, 9
+levels incl. 975): `z`, `t`, `q`, `r` (derived as ERA5), `u`, `v`, `w`.
+Not in 20CRv3: `fg10`, `sf`, `cp`, `ro`. The snow fields carry a note on the
+stream joins.
+
+The first day (1 January 1836) is incomplete for every definition (no 1835
+data); for 0000 the last day, 31 December 2015, needs 2016-01-01 00 UTC and is
+missing too. Incomplete days are listed in `daily/logs/YYYY/daily_missing_YYYYMM.txt`.
+
+```bash
+source ~/etc/profile_rhel8_python.sh
+cd ~/projects/gradpop
+python3 -m gradpop.c20crv3.daily --year 1950 --months 1    # one month, interactive
+qsub -t 115 sge/run_20crv3_daily.sh                        # one year (1950)
+qsub sge/run_20crv3_daily.sh                               # all years, after all 6-hourly files
+```
+
+A year needs the 6-hourly files of its neighbouring months too (31 Dec of the
+year before, 1 Jan of the year after), so run it after the 6-hourly step is
+complete. Logs: `<archive>/log/daily/run_20crv3_daily_<YYYY>_<job>.<task>.log`,
+ending with `exit code N`.
 
 ## 20CRv3 step 0: access test
 
